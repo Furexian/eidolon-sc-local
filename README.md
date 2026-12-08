@@ -94,9 +94,9 @@
 
 二、双击 `启动游戏.bat`，等窗口出来。
 
-三、左下角齿轮 →「设置」→「API 接入」，填三项：Base URL、Model、API Key，保存。
+三、进入后点击左边齿轮 →「设置」→「API 接入」，填三项：Base URL、Model、API Key，保存。
 
-四、保存后到「停止.bat」不方便的话，直接关掉窗口再重新启动，让后端读到新配置。
+四、保存后再重新启动，让后端读到新配置。
 
 ### 从源码
 
@@ -186,7 +186,7 @@ Eidolon-SC-local/
 ## 致谢
 
 - [咲凌_Arisa](https://space.bilibili.com/85829166)：原项目 Eidolon-SC 的开源与分享，没有它就没有这个本地版
-- [贫铀（ftc92）](https://github.com/duftc92)：一路的陪伴与反复纠错
+- [贫铀ftc92](https://github.com/duftc92)：一路的陪伴与反复纠错
 - Zhang：来自 GPT 的支援
 - [LAPLACE Eidolon](https://github.com/laplace-live/eidolon)：架构参考
 - [ShinyColorsDB](https://github.com/ShinyColorsDB)：立绘素材
