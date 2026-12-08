@@ -1,0 +1,54 @@
+# 依赖与构建产物
+node_modules/
+.next/
+.next.old/
+out/
+dist/
+build/
+*.tsbuildinfo
+.pytest_cache/
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# 运行时数据
+backend/data/
+logs/
+logs-archive/
+*.db
+*.db-wal
+*.db-shm
+*.db.bak-*
+
+# 资源（体积大，不进仓库）
+app/corpus/
+assets/corpus/
+
+# 本地配置与密钥
+.env
+.env.*
+!.env.example
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# 临时文件
+*.log
+*.tmp
+diag-*.png
+diag_*.js
+shot-*.png
+_test_backup.db
+
+# 派生资源：启动画面头像库由 scripts/make_faces.py 生成
+desktop/faces/
+desktop/avatars/
+# 运行包与镜像
+runtime/
+Eidolon-SC-local/
+Eidolon-SC-*.zip
+*.local.zip

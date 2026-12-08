@@ -1,0 +1,446 @@
+"""The assembly root: from settings to the running backend, and back down again.
+
+`build` makes every module the backend runs on from `Settings`: the store, the
+characters and the world setting and gift catalog beside them, the chat and background models,
+the services users bring their own keys to, retrieval, memory, the conversation engine,
+usage limits, voice calls and reach-outs. It decides what is on. Retrieval needs the judge
+model, the embedder and the reranker all at hand, and memory is on only with retrieval, since only
+retrieval finds memories again; the bar looks up her facts with the embedder and the
+reranker alone; judging her emotion during calls needs only the judge
+model, the same one; the
+background model is always at hand, being the chat model unless configured apart.
+
+The deployer's chat and memory models and judge model are made by `ServiceClients` from
+the live configuration (`live_config`): `.env`'s settings as overridden in the admin
+console, replaced while the backend runs as admins change them; the speech keys, the
+thresholds, the limits, the exempting keys and whether affinity is on are read from it as
+each turn or call starts, and the image generation as each photo is. `Backend.start`
+tries the overrides as the server starts.
+
+The outside services can be passed in instead of made from the settings, as tests do
+with fakes; the deployer's chat, memory and judge models only ever by passing in the
+`ServiceClients` that make them; the image service by its transport. Whoever passes one in closes it; `Backend.aclose`
+closes only what `build` made, in the order that lets what is still running finish.
+"""
+
+import asyncio
+import logging
+import os
+from collections.abc import Awaitable, Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+import httpx
+
+from eidolon.activity import ActivityLog, metered_retrieval
+from eidolon.admission import Admissions
+from eidolon.affinity import Affinities
+from eidolon.bar import Bar
+from eidolon.bar_facts import BarFacts
+from eidolon.bar_lines import bar_lines_path, check_bar_lines, load_bar_lines
+from eidolon.bar_visits import bar_visits_path, check_bar_visits, load_bar_visits
+from eidolon.voice_services import CallService, Speech, SpeechServices
+from eidolon.characters import Character, load_characters
+from eidolon.drink_catalog import check_bar_tastes, drinks_path, load_drink_catalog
+from eidolon.gift_catalog import Gift, check_liked_gifts, gifts_path, load_gift_catalog
+from eidolon.gifts import Gifts
+from eidolon.happenings import Happenings
+from eidolon.her_now import HerNow
+from eidolon.hot_words import hot_words
+from eidolon.job_list import jobs_path, load_job_list
+from eidolon.housekeeping import keep_tidy
+from eidolon.loop_lag import watch_the_loop
+from eidolon.randomness import Random, secure_random
+from eidolon.clock import Clock, utc_now
+from eidolon.config import DEFAULT_BAILIAN_STT_MODEL, Settings, stand_build_path_from_env
+from eidolon.wardrobe import Wardrobe
+from eidolon.corpus import StoryCorpus
+from eidolon.cycle_records import CycleRecords
+from eidolon.cycles import Cycles
+from eidolon.data_access import Database
+from eidolon.embedding import EMBEDDING_TIMEOUT, Embedder, open_embedder
+from eidolon.facts import CharacterFacts
+from eidolon.engine import ConversationEngine
+from eidolon.image_generation import GENERATION_TIMEOUT
+from eidolon.live_config import LiveConfig, Reach
+from eidolon.memory import Memories
+from eidolon.own_keys import LLMService, OwnImageService, OwnKeys, ProviderLLMService
+from eidolon.photos import Photos
+from eidolon.proxy import ProxyRoutes
+from eidolon.reach_outs import ReachOuts
+from eidolon.readings import load_readings, readings_path
+from eidolon.rerank import (
+    FALLBACK_MODEL,
+    KNOWN_THRESHOLDS,
+    RERANK_TIMEOUT,
+    Reranker,
+    SiliconFlowReranker,
+    thresholds_for,
+)
+from eidolon.retrieval import Retrieval, open_reference_sources
+from eidolon.schedule import Schedules, idols_of
+from eidolon.service_clients import ProviderClients, ServiceClients
+from eidolon.store import Store
+from eidolon.titles import Titles
+from eidolon.usage import UsageLimiter
+from eidolon.world import World, load_world, world_path
+
+log = logging.getLogger(__name__)
+
+if TYPE_CHECKING:
+    from eidolon.call import Calls
+
+Closer = Callable[[], Awaitable[None] | None]
+
+THREADS = 32
+"""How many threads the event loop's work waits on at once, on the default executor: the
+data access layer's reads, for every turn, the work that is all computing (pictures,
+similarities), and a backup or data package taking minutes too. More than the
+default, a few on a small server, so that those do not keep turns waiting."""
+
+
+@dataclass
+class Backend:
+    """Everything the API serves from, ready to run."""
+
+    settings: Settings
+    database: Database
+    """The database, as the modules moved onto the data access layer read and write it."""
+    store: Store
+    characters: dict[str, Character]
+    gift_catalog: dict[str, Gift]
+    """The gift catalog, by identifier."""
+    bar: Bar
+    """The bar, and every user's visit under way (GLOSSARY.md「酒吧」「光顾」)."""
+    memories: Memories
+    titles: Titles
+    """Names conversations after their third turn."""
+    engine: ConversationEngine
+    usage: UsageLimiter
+    clock: Clock
+    call_service: CallService
+    speech: Speech
+    """The speech services calls hear and speak with."""
+    own_keys: OwnKeys
+    admissions: Admissions
+    """Lets text turns and calls begin, and settles them."""
+    activity: ActivityLog
+    """Every turn's activity record, and every service call's, for the dashboard."""
+    config: LiveConfig
+    affinities: Affinities
+    """Every user's affinity with every character, where it is on."""
+    gifts: Gifts
+    """Every user's draw chances, backpack and reset cards, where gifts are open."""
+    happenings: Happenings
+    """What happens between users and characters, as it counts towards the achievements."""
+    photos: Photos
+    """The photos she sends with her replies, being generated."""
+    reach_outs: ReachOuts
+    """Has characters reach out to users once their time comes."""
+    schedules: Schedules
+    """Each week's jobs and every producer's schedule, where schedules are on."""
+    cycles: Cycles
+    """Where each user's each character's cycle has her, where cycles are on."""
+    her_now: HerNow
+    """What she knows of now, typing, in a call, reaching out or visiting the bar."""
+    cycle_records: CycleRecords
+    """The periods each user wrote down of each character, and what is estimated of her."""
+    world: World | None = None
+    """The world setting; None without its data file."""
+    corpus: StoryCorpus | None = None
+    """The story corpus retrieval searches; None with retrieval off."""
+    _closers: list[Closer] = field(default_factory=list, repr=False)
+    _reaching_out: asyncio.Task[None] | None = field(default=None, repr=False)
+    _sweeping: asyncio.Task[None] | None = field(default=None, repr=False)
+    _tidying: asyncio.Task[None] | None = field(default=None, repr=False)
+    _watching: asyncio.Task[None] | None = field(default=None, repr=False)
+    _loading_stories: asyncio.Task[None] | None = field(default=None, repr=False)
+
+    @property
+    def calls(self) -> "Calls":
+        return self.call_service.get()
+
+    async def start(self) -> None:
+        """What is done as the server starts, on its event loop: try the overrides of the
+        configuration, falling back to `.env` where one fails; have characters reach out
+        once their time comes, do away with visits to the bar left untouched, delete what
+        ages out (`housekeeping`), watch how far behind the loop runs (`loop_lag`), and load
+        the story corpus's vectors to search in the background."""
+        asyncio.get_running_loop().set_default_executor(
+            ThreadPoolExecutor(THREADS, thread_name_prefix="eidolon")
+        )
+        await self.config.start()
+        self._reaching_out = asyncio.create_task(self.reach_outs.keep_reaching_out())
+        self._sweeping = asyncio.create_task(self.bar.keep_sweeping())
+        self._tidying = asyncio.create_task(keep_tidy(self.usage.forget_old, self.activity.forget_old))
+        self._watching = asyncio.create_task(watch_the_loop(
+            lambda: self.call_service.active.in_progress if self.call_service.active else 0
+        ))
+        if self.corpus is not None:
+            self._loading_stories = asyncio.create_task(self.corpus.load())
+
+    async def aclose(self) -> None:
+        """Close what `build` opened, last opened first, once what `start` began is over."""
+        tasks = [
+            task
+            for task in (
+                self._reaching_out, self._sweeping, self._tidying, self._watching,
+                self._loading_stories,
+            )
+            if task is not None
+        ]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        for close in reversed(self._closers):
+            result = close()
+            if result is not None:
+                await result
+
+
+def build(
+    settings: Settings,
+    *,
+    embedder: Embedder | None = None,
+    reranker: Reranker | None = None,
+    clock: Clock | None = None,
+    speech: Speech | None = None,
+    own_llm_service: LLMService | None = None,
+    clients: ServiceClients | None = None,
+    image_transport: httpx.AsyncBaseTransport | None = None,
+    random: Random | None = None,
+    reach: Reach | None = None,
+) -> Backend:
+    """The backend `settings` describe, with any of the outside services passed in
+    used instead of made. Raises RuntimeError, having opened nothing, if the character
+    configuration (her liked gifts, her bar tastes and all), the world setting, the gift
+    catalog, the job list, the drink catalog or the bar's reasons and topics or its fixed lines
+    is broken, or a character is none of its idols and none of its staff."""
+    characters = load_characters(settings.characters_path)
+    gift_catalog = load_gift_catalog(gifts_path(settings.characters_path))
+    check_liked_gifts(characters, gift_catalog)
+    job_list = load_job_list(jobs_path(settings.characters_path))
+    drink_catalog = load_drink_catalog(drinks_path(settings.characters_path))
+    check_bar_tastes(characters, drink_catalog)
+    bar_visits = load_bar_visits(bar_visits_path(settings.characters_path))
+    check_bar_visits(characters, bar_visits)
+    bar_lines = load_bar_lines(bar_lines_path(settings.characters_path))
+    check_bar_lines(bar_lines, drink_catalog)
+    world = load_world(path := world_path(settings.characters_path))
+    if world is None:
+        log.info(
+            "there is no world setting at %s: characters go without it (run `eidolon world"
+            " sync` and commit the file it writes)",
+            path,
+        )
+    else:
+        world.check_characters(characters, path)
+    clock = clock or utc_now
+    # Closed last, once what writes through it has finished.
+    database = Database(settings.database_path)
+    closers: list[Closer] = [database.close]
+
+    store = Store(database)
+    # Users' own DashScope keys hear with the deployer's model, or the default one where the
+    # deployer chose Soniox.
+    bailian_model = (
+        settings.bailian_stt_model if settings.stt_provider == "bailian"
+        else DEFAULT_BAILIAN_STT_MODEL
+    )
+    # Each of the deployer's services, and users' own keys, through the proxy or direct, as
+    # the configuration in effect has it at each request; their clients are made on these.
+    routes = ProxyRoutes(settings.proxy)
+    closers.append(routes.aclose)
+    readings = load_readings(readings_path(settings.characters_path))
+    speech = speech or SpeechServices(
+        bailian_model, readings, hot_words(readings, characters.values(), world), routes=routes
+    )
+    activity = ActivityLog(database, clock)
+    closers.append(activity.aclose)
+    image_client = None
+    if image_transport is not None:
+        image_client = httpx.AsyncClient(
+            transport=image_transport, timeout=GENERATION_TIMEOUT, trust_env=False
+        )
+        closers.append(image_client.aclose)
+    config = LiveConfig(
+        settings, clients or ProviderClients(routes), clock, db=database, activity=activity,
+        speech=speech, routes=routes, image_client=image_client,
+        **({"reach": reach} if reach is not None else {}),
+    )
+    closers.append(config.aclose)
+    if own_llm_service is None:  # users' own LLMs write down memories too
+        own_llm_service = ProviderLLMService(
+            public_only=settings.domain is not None, routes=routes,
+        )
+        closers.append(own_llm_service.aclose)
+    if embedder is None and settings.embedding is not None:
+        opened = open_embedder(
+            settings.embedding, routes.client("embedding", EMBEDDING_TIMEOUT)
+        )
+        closers.append(opened.aclose)
+        embedder = opened
+    if (
+        settings.domain is not None
+        and settings.embedding is not None
+        and settings.embedding.provider == "gemini"
+        and not settings.gemini_billing_enabled
+    ):
+        log.warning(
+            "a public deployment is embedding with Gemini without GEMINI_BILLING_ENABLED=1:"
+            " on the free tier Google may use what it embeds, users' memories included, to"
+            " improve its products. Turn on billing and set GEMINI_BILLING_ENABLED=1, or"
+            " embed with SiliconFlow (ADR-0005, revised 2026-09-27)"
+        )
+    if (r := settings.rerank) is not None:
+        thresholds = thresholds_for(r)
+        if r.model not in KNOWN_THRESHOLDS:
+            log.warning(
+                "rerank model %s has not been calibrated; its thresholds default to those of"
+                " %s (set RERANK_MIN_RELEVANCE and RERANK_MEMORY_MIN_RELEVANCE to choose):"
+                " using references %s, memories %s",
+                r.model, FALLBACK_MODEL, thresholds.references, thresholds.memories,
+            )
+        if reranker is None:
+            reranker = SiliconFlowReranker(
+                r.api_key, r.model, r.base_url, routes.client("rerank", RERANK_TIMEOUT)
+            )
+            closers.append(reranker.aclose)
+    embedder, reranker = metered_retrieval(activity, settings, embedder, reranker)
+    # The judge model is the live configuration's: retrieval asks the one in effect at
+    # each question, and each call judges her emotions on the one it connected with.
+    retrieval_judge = config.retrieval_judge()
+
+    retrieval = None
+    corpus = None
+    character_facts = None
+    if retrieval_judge is not None and embedder is not None and reranker is not None:
+        references = open_reference_sources(database, embedder, characters.values(), world)
+        corpus = references.corpus
+        character_facts = references.facts
+        closers.append(corpus.aclose)  # closed before the database, loading from it
+        retrieval = Retrieval(
+            retrieval_judge,
+            references,
+            reranker,
+            lambda: config.rerank_thresholds.references,
+        )
+        memories = Memories(
+            database, characters, clock, embedder=embedder, reranker=reranker,
+            min_relevance=lambda: config.rerank_thresholds.memories,
+        )
+    else:
+        log.info(
+            "retrieval and memory are off: they need the embedding service's key"
+            " (SILICONFLOW_API_KEY, or GEMINI_API_KEY with EMBEDDING_PROVIDER=gemini),"
+            " SILICONFLOW_API_KEY for reranking, and the judge model's (JEV_API_KEY, or"
+            " CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID with JUDGE_PROVIDER=cloudflare)"
+        )
+        memories = Memories(database, characters, clock)
+    closers.append(memories.aclose)  # closed before the clients, so what it writes down can finish
+    titles = Titles(store, characters, gift_catalog)
+    closers.append(titles.aclose)  # likewise, so what it is naming can finish
+
+    affinities = Affinities(database, clock, lambda: config.affinity_on)
+    unphotographed = [c.id for c in characters.values() if not c.photographed]
+    if config.image_settings is not None and unphotographed:
+        log.warning(
+            "%s have no photo_tag and photo_appearance in the character configuration, and"
+            " send no photos", ", ".join(unphotographed),
+        )
+    usage = UsageLimiter(database, lambda: config.usage_limits, clock)
+    # Users' own image generation, in the deployment's art style; in tests, on the same
+    # fake as the deployer's, told apart by its key.
+    own_images = OwnImageService(
+        public_only=settings.domain is not None, routes=routes,
+        style=lambda: config.image_style, transport=image_transport,
+    )
+    closers.append(own_images.aclose)
+    schedules = Schedules(
+        database, clock, lambda: config.schedule_on, idols_of(characters, world), job_list,
+        affinities,
+    )
+    wardrobe = Wardrobe(database, stand_build_path_from_env(), schedules.activity_in, clock)
+    photos = Photos(store, config.image_generator, activity, usage, own_images.generator,
+                    wardrobe if settings.stand_assets_url and os.getenv("EIDOLON_STAND_BUILD_PATH") else None)
+    closers.append(photos.aclose)  # closed before the database, so no photo is still kept
+    cycles = Cycles(database, characters, settings.secret_key, lambda: config.cycles_on)
+    gifts = Gifts(
+        database, clock, lambda: config.affinity_on, affinities, characters, gift_catalog,
+        random or secure_random, cycles,
+    )
+    happenings = Happenings(database, lambda: config.affinity_on, gifts, activity)
+    her_now = HerNow(characters, world, schedules, cycles, affinities)
+    engine = ConversationEngine(
+        database, store, characters, gift_catalog, memories, titles, clock, her_now, retrieval,
+        lambda: config.history_turns, world, affinities, config.affinity_judge(), photos,
+        happenings,
+    )
+    own_keys = OwnKeys(
+        own_llm_service, config, activity, speech, exempting=lambda: config.exempting_keys,
+        image_service=own_images,
+    )
+    admissions = Admissions(
+        usage, activity, own_keys, cooldown_until=affinities.cooldown_until
+    )
+    closers.append(admissions.aclose)  # closed after the calls, which may leave some to settle
+    # The bar looks in her facts with the text turns' own, if they have them, needing no
+    # judge model.
+    bar_facts = None
+    if embedder is not None and reranker is not None:
+        if character_facts is None:
+            character_facts = CharacterFacts(database, embedder, characters.values())
+        bar_facts = BarFacts(character_facts, embedder, reranker)
+    bar = Bar(
+        database, clock, characters, drink_catalog, bar_visits, bar_lines, admissions,
+        lambda: config.bar_on, random or secure_random, her_now, world=world,
+        affinities=affinities, gifts=gifts, facts=bar_facts,
+    )
+    closers.append(bar.aclose)  # closed before the database, so each visit over is recorded
+    def make_calls() -> "Calls":
+        from eidolon.call import Calls
+        serving = Calls(settings, engine, admissions, own_keys, lambda: config.usage_limits,
+                        speech, clock, store, happenings)
+        engine.on_cooled(serving.cooled)
+        engine.on_ended(serving.conversation_ended)
+        return serving
+
+    calls = CallService(make_calls)
+    closers.append(calls.aclose)  # closed before memory, so no call is still taking turns
+    reach_outs = ReachOuts(
+        database, store, engine, characters, config, affinities, activity,
+        calls.in_call, clock, random or secure_random,
+    )
+    config.on_change(gifts.notice)
+    return Backend(
+        settings=settings,
+        database=database,
+        store=store,
+        characters=characters,
+        gift_catalog=gift_catalog,
+        bar=bar,
+        memories=memories,
+        titles=titles,
+        engine=engine,
+        usage=usage,
+        clock=clock,
+        call_service=calls,
+        speech=speech,
+        own_keys=own_keys,
+        admissions=admissions,
+        activity=activity,
+        config=config,
+        affinities=affinities,
+        gifts=gifts,
+        happenings=happenings,
+        photos=photos,
+        reach_outs=reach_outs,
+        schedules=schedules,
+        cycles=cycles,
+        her_now=her_now,
+        cycle_records=CycleRecords(database, clock, characters, cycles),
+        world=world,
+        corpus=corpus,
+        _closers=closers,
+    )

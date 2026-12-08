@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>Eidolon-SC</title>
+  <style>
+    html, body {
+      margin: 0; height: 100%; overflow: hidden; background: #0b0b0f;
+      font-family: "Microsoft YaHei UI", system-ui, sans-serif;
+      user-select: none;
+    }
+    .titlebar {
+      position: fixed; top: 0; left: 0; right: 0; height: 30px;
+      display: flex; align-items: center; justify-content: flex-end;
+      background: linear-gradient(180deg, #0b0b0f 0%, #0b0b0f 62%, rgba(11,11,15,0.92) 82%, rgba(11,11,15,0.55) 94%, rgba(11,11,15,0) 100%);
+      -webkit-app-region: drag;
+      z-index: 10;
+    }
+    .ctl { display: flex; gap: 2px; padding-right: 8px; -webkit-app-region: no-drag; }
+    .ctl button {
+      position: relative; width: 36px; height: 24px; padding: 0; margin: 0;
+      background: transparent; border: 0; border-radius: 5px; cursor: pointer;
+      transition: background 0.15s;
+    }
+    .brand { margin-left: 10px; font-size: 11px; letter-spacing: 2px; color: rgba(255,255,255,0.34); }
+    .ctl button:hover { background: rgba(255, 255, 255, 0.15); }
+    .ctl button:active { background: rgba(255, 255, 255, 0.28); }
+    .ctl button:hover.close { background: rgba(232, 17, 35, 0.85); }
+    .ico { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); }
+    .ico.min { width: 11px; height: 1px; background: rgba(255,255,255,0.92); }
+    .ico.max { width: 9px; height: 9px; border: 1px solid rgba(255,255,255,0.92); }
+    .ico.close { width: 11px; height: 11px; }
+    .ico.close::before, .ico.close::after {
+      content: ""; position: absolute; left: 0; top: 5px; width: 11px; height: 1px;
+      background: rgba(255,255,255,0.92);
+    }
+    .ico.close::before { transform: rotate(45deg); }
+    .ico.close::after { transform: rotate(-45deg); }
+  </style>
+</head>
+<body>
+  <div class="titlebar">
+    <div class="ctl">
+      <button id="tbMin" title="Minimize"><span class="ico min"></span></button>
+      <button id="tbMax" title="Maximize"><span class="ico max"></span></button>
+      <button id="tbClose" class="close" title="Close"><span class="ico close"></span></button>
+    </div>
+  </div>
+  <script>
+    const call = (fn) => () => { if (window.eidolonWin) window.eidolonWin[fn]() }
+    document.getElementById('tbMin').onclick = call('minimize')
+    document.getElementById('tbMax').onclick = call('toggleMax')
+    document.getElementById('tbClose').onclick = call('close')
+  </script>
+</body>
+</html>

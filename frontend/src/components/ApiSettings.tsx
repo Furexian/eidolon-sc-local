@@ -1,0 +1,227 @@
+"use client";
+
+import { useEffect, useState } from "react";
+
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { HideIcon, ShowIcon } from "@/theme/icons";
+
+/**
+ * 设置「API 接入」：纯本地部署，玩家自己准备各功能的接口密钥。
+ * 每项只有一个输入框：API Key。需要配套参数的一律用默认值补齐，不在这里让用户选。
+ */
+
+type Card = {
+  /** 测试后端用的服务名。 */
+  service: string;
+  title: string;
+  /** 这个功能缺了会怎样。 */
+  missing: string;
+  /** 提交时写进 .env 的内容（key 由输入框提供）。 */
+  env: (key: string) => Record<string, string>;
+};
+
+const CARD_LIST: Card[] = [
+  {
+    service: "chat",
+    title: "对话模型",
+    missing: "必需。没有它就没法聊天。",
+    env: (key) => ({
+      CHAT_LLM_API_KEY: key,
+      CHAT_LLM_BASE_URL: "https://api.deepseek.com/v1",
+      CHAT_LLM_MODEL: "deepseek-chat",
+    }),
+  },
+  {
+    service: "tts",
+    title: "语音合成",
+    missing: "没有它，通话只有字幕，没有声音。",
+    env: (key) => ({ FISH_AUDIO_API_KEY: key, FISH_AUDIO_MODEL: "s2.1-pro-free" }),
+  },
+  {
+    service: "stt",
+    title: "语音识别",
+    missing: "没有它，只能用键盘打字。",
+    env: (key) => ({ DASHSCOPE_API_KEY: key, STT_PROVIDER: "bailian" }),
+  },
+  {
+    service: "embedding",
+    title: "记忆",
+    missing: "没有它，她记不住聊过的事。",
+    env: (key) => ({ SILICONFLOW_API_KEY: key }),
+  },
+  {
+    service: "judge",
+    title: "好感度判断",
+    missing: "没有它，就没有好感度、挂断和结束对话。",
+    env: (key) => ({ BAILIAN_JUDGE_API_KEY: key, JUDGE_PROVIDER: "bailian" }),
+  },
+  {
+    service: "image",
+    title: "生图",
+    missing: "没有它，她就不能给你发照片。",
+    env: (key) => ({ NOVELAI_API_KEY: key }),
+  },
+];
+
+const KEY_OF: Record<string, string> = {
+  chat: "CHAT_LLM_API_KEY",
+  tts: "FISH_AUDIO_API_KEY",
+  stt: "DASHSCOPE_API_KEY",
+  embedding: "SILICONFLOW_API_KEY",
+  judge: "BAILIAN_JUDGE_API_KEY",
+  image: "NOVELAI_API_KEY",
+};
+
+type TestResult = { ok: boolean | null; message: string };
+
+export function ApiSettings() {
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [envPath, setEnvPath] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [notice, setNotice] = useState("");
+  const [results, setResults] = useState<Record<string, TestResult>>({});
+  // 密钥默认遮住，点眼睛才显示这一项（截图、录屏、旁边有人时不会露出来）
+  const [shown, setShown] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    fetch("/api/local/api-keys")
+      .then((r) => r.json())
+      .then((data) => {
+        setValues((data.keys ?? {}) as Record<string, string>);
+        setEnvPath(data.path ?? "");
+      })
+      .catch(() => {});
+  }, []);
+
+  const set = (key: string, value: string) => setValues((current) => ({ ...current, [key]: value }));
+
+  const run = async (card: Card, verb: "save" | "test") => {
+    setBusy(verb + ":" + card.service);
+    setNotice("");
+    const key = (values[KEY_OF[card.service]] ?? "").trim();
+    const payload = card.env(key);
+    try {
+      if (verb === "test") {
+        const res = await fetch("/api/local/test", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ service: card.service, values: payload }),
+        });
+        const data = (await res.json()) as TestResult;
+        setResults((current) => ({ ...current, [card.service]: data }));
+        return;
+      }
+      const res = await fetch("/api/local/api-keys", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ values: payload }),
+      });
+      if (!res.ok) throw new Error(String(res.status));
+      setNotice("已保存，正在重启后端……");
+      for (let i = 0; i < 40; i++) {
+        await new Promise((r) => setTimeout(r, 700));
+        try {
+          if ((await fetch("/api/health")).ok) {
+            setNotice("已保存并生效。");
+            break;
+          }
+        } catch {
+          // 重启中
+        }
+      }
+    } catch {
+      setNotice(verb === "save" ? "保存失败，请检查软件目录的写入权限。" : "测试请求失败。");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-6 pb-8">
+      <section className="flex flex-col gap-3 rounded-xl border border-destructive/40 bg-destructive/5 p-4">
+        <h2 className="text-subtitle text-foreground">免责声明</h2>
+        <div className="flex flex-col gap-2 text-meta leading-relaxed text-muted-foreground">
+          <p>
+            本页所列接口仅表明可配合本软件使用，不构成推荐、背书或任何形式之保证。相关服务的可用性、计费方式、
+            服务条款及数据处理政策，均由服务提供方自行订定并得随时变更，使用者应自行查阅并审慎判断。
+          </p>
+          <p>
+            因密钥保管不当、费用超支、服务中断、内容合规或其他不可归责于作者之事由所生之损失，作者不承担任何责任。
+            使用上述服务所产生之一切费用，概由使用者自行承担。
+          </p>
+        </div>
+      </section>
+
+      <section className="flex flex-col gap-2 rounded-xl border border-border p-4">
+        <h2 className="text-subtitle text-foreground">填写说明</h2>
+        <ul className="flex list-disc flex-col gap-1 pl-5 text-body text-muted-foreground">
+          <li>每一项只需填入该服务的 API Key，配套参数由程序按默认值补齐。</li>
+          <li>密钥保存在本机 .env 文件，保存后后端自动重启读取，无需手动修改文件。</li>
+          <li>密钥不会发送给作者，只用于你自己选择的服务。</li>
+        </ul>
+        {envPath && <p className="text-meta text-muted-foreground">文件位置：{envPath}</p>}
+      </section>
+
+      {notice && (
+        <p className="rounded-lg border border-border bg-foreground/5 px-3 py-2 text-body text-foreground">{notice}</p>
+      )}
+
+      <div className="flex flex-col gap-4">
+        {CARD_LIST.map((card, index) => {
+          const result = results[card.service];
+          return (
+            <section key={card.service} className="flex flex-col gap-2 rounded-xl border border-border p-4">
+              <h2 className="text-subtitle text-foreground">
+                {index + 1}. {card.title}
+              </h2>
+              <p className="text-meta text-muted-foreground">{card.missing}</p>
+              <label className="flex flex-col gap-1">
+                <span className="text-meta font-medium text-foreground">API Key</span>
+                <div className="flex items-center gap-2">
+                  <Input
+                    type={shown[card.service] ? "text" : "password"}
+                    value={values[KEY_OF[card.service]] ?? ""}
+                    placeholder="粘贴 API Key"
+                    onChange={(event) => set(KEY_OF[card.service], event.target.value)}
+                    autoComplete="off"
+                    spellCheck={false}
+                    className="flex-1 font-mono"
+                  />
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="ghost"
+                    aria-label={shown[card.service] ? "隐藏 API Key" : "显示 API Key"}
+                    aria-pressed={shown[card.service] === true}
+                    onClick={() => setShown((current) => ({ ...current, [card.service]: !current[card.service] }))}
+                  >
+                    {shown[card.service] ? <HideIcon aria-hidden /> : <ShowIcon aria-hidden />}
+                  </Button>
+                </div>
+              </label>
+              <div className="flex items-center gap-2">
+                <Button size="sm" disabled={busy !== null} onClick={() => void run(card, "save")}>
+                  {busy === "save:" + card.service ? "保存中……" : "保存"}
+                </Button>
+                <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void run(card, "test")}>
+                  {busy === "test:" + card.service ? "测试中……" : "测试"}
+                </Button>
+                {result && (
+                  <span
+                    className={
+                      result.ok === true ? "text-meta text-green-700 dark:text-green-500" : "text-meta text-destructive"
+                    }
+                  >
+                    {result.ok === true ? "✓ " : "✗ "}
+                    {result.message}
+                  </span>
+                )}
+              </div>
+            </section>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

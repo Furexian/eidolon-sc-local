@@ -1,0 +1,353 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>Eidolon-SC</title>
+  <style>
+    :root { --pink: #ffbad6; }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; height: 100%; overflow: hidden; background: #0b0b0f;
+      font-family: "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+      color: #e9e7ee; user-select: none; -webkit-app-region: drag;
+    }
+
+    /* 左右两块“传送带”，中间留空，头像永远不会走到标题下面 */
+    .wing {
+      position: fixed; top: 0; bottom: 0; overflow: hidden;
+    }
+    .wing.left {
+      left: 0;
+      -webkit-mask-image: linear-gradient(to right, #000 0%, #000 52%, rgba(0,0,0,0.82) 66%, rgba(0,0,0,0.5) 78%, rgba(0,0,0,0.22) 88%, rgba(0,0,0,0.06) 95%, rgba(0,0,0,0) 100%);
+      mask-image: linear-gradient(to right, #000 0%, #000 52%, rgba(0,0,0,0.82) 66%, rgba(0,0,0,0.5) 78%, rgba(0,0,0,0.22) 88%, rgba(0,0,0,0.06) 95%, rgba(0,0,0,0) 100%);
+    }
+    .wing.right {
+      right: 0;
+      -webkit-mask-image: linear-gradient(to left, #000 0%, #000 52%, rgba(0,0,0,0.82) 66%, rgba(0,0,0,0.5) 78%, rgba(0,0,0,0.22) 88%, rgba(0,0,0,0.06) 95%, rgba(0,0,0,0) 100%);
+      mask-image: linear-gradient(to left, #000 0%, #000 52%, rgba(0,0,0,0.82) 66%, rgba(0,0,0,0.5) 78%, rgba(0,0,0,0.22) 88%, rgba(0,0,0,0.06) 95%, rgba(0,0,0,0) 100%);
+    }
+
+    .stack { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: space-evenly; overflow: hidden; padding: 3vh 0; box-sizing: border-box; }
+    .stack .row { position: relative; }
+    .row {
+      position: absolute; left: 0; display: flex; align-items: center;
+      will-change: transform;
+      animation-name: drift;
+      animation-timing-function: linear;
+      animation-iteration-count: infinite;
+    }
+    .row.reverse { animation-direction: reverse; }
+    @keyframes drift {
+      from { transform: translate3d(0, 0, 0); }
+      to   { transform: translate3d(var(--shift), 0, 0); }
+    }
+    .face {
+      flex: 0 0 auto; border-radius: 50%; overflow: hidden; background: #17171d;
+      box-shadow: 0 8px 26px rgba(0,0,0,0.55); position: relative;
+    }
+    .face img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .face::after {
+      content: ""; position: absolute; inset: 0; border-radius: 50%;
+      border: 1px solid rgba(255,186,214,0.18);
+    }
+
+    .center {
+      position: fixed; inset: 0; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; text-align: center;
+      padding: 0 6vmin; pointer-events: none;
+    }
+    .kicker {
+      font-size: clamp(9px, 1.4vmin, 14px); letter-spacing: .55em; text-transform: uppercase;
+      color: rgba(255,255,255,0.45); margin-bottom: 1.4vmin;
+    }
+    h1 {
+      margin: 0; font-family: "Times New Roman", "Songti SC", serif; font-weight: 700;
+      font-size: clamp(30px, 6.6vmin, 82px); letter-spacing: .02em; color: var(--pink);
+      text-shadow: 0 0 60px rgba(255,186,214,0.35), 0 2px 18px rgba(0,0,0,0.8);
+    }
+    .subtitle {
+      margin-top: 1.4vmin; font-size: clamp(10px, 1.6vmin, 17px);
+      color: rgba(255,255,255,0.5); letter-spacing: .24em;
+    }
+
+    .bottom-fade {
+      position: fixed; left: 0; right: 0; bottom: 0; height: 18vmin;
+      background: linear-gradient(180deg, rgba(11,11,15,0) 0%, rgba(11,11,15,0.92) 100%);
+      pointer-events: none;
+    }
+    .status-wrap { position: fixed; left: 0; right: 0; bottom: 5vmin; text-align: center; }
+    .status {
+      font-size: clamp(11px, 1.5vmin, 14px); color: rgba(255,255,255,0.7);
+      letter-spacing: .12em; min-height: 1.4em; text-shadow: 0 1px 8px rgba(0,0,0,0.9);
+    }
+    .status.err { color: #ff9a9a; }
+    .bar {
+      position: relative; margin: 1.3vmin auto 0; width: clamp(150px, 20vmin, 260px);
+      height: 2px; background: rgba(255,255,255,0.14); overflow: hidden; border-radius: 2px;
+    }
+    .bar::after {
+      content: ""; position: absolute; left: -40%; top: 0; width: 40%; height: 100%;
+      background: var(--pink); animation: slide 1.3s infinite ease-in-out;
+    }
+    @keyframes slide { 0% { left: -40%; } 100% { left: 100%; } }
+  </style>
+    <script id="__eid_splash_param">
+    (function () {
+      try {
+        var q = new URLSearchParams(location.search)
+        var src = q.get('splash')
+        var url = src ? 'file:///' + src.replace(/\\/g, '/').replace(/ /g, '%20') : ''
+        var isVideo = !!src && /\.(mp4|webm)$/i.test(src)
+        if (src) {
+          var style = document.createElement('style')
+          style.id = '__eid_splash_style'
+          if (isVideo) {
+            style.textContent =
+              'body > video#__eid_splash_video{position:fixed;inset:0;width:100%;height:100%;' +
+              'object-fit:fill;z-index:-2;}\n' +
+              'body::before{content:"";position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:-1;pointer-events:none;}'
+          } else {
+            style.textContent =
+              'body{background-image:url("' + url + '") !important;background-size:100% 100% !important;' +
+              'background-position:center !important;background-repeat:no-repeat !important;}\n' +
+              '#wingL,#wingR{display:none !important;}\n' +
+              'body::before{content:"";position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:-1;pointer-events:none;}'
+          }
+          document.head.appendChild(style)
+        }
+        // 标题颜色（没换封面时也生效）
+        var colors = {
+          title: q.get('title'),
+          glow: q.get('glow'),
+          shadow: q.get('shadow'),
+          subtitle: q.get('subtitle'),
+        }
+        if (colors.title || colors.glow || colors.shadow || colors.subtitle) {
+          var css = []
+          if (colors.title) css.push('h1{color:' + colors.title + ' !important;}')
+          var shadowParts = []
+          if (colors.glow) shadowParts.push('0 0 60px ' + colors.glow)
+          if (colors.shadow) shadowParts.push('0 2px 18px ' + colors.shadow)
+          if (shadowParts.length) css.push('h1{text-shadow:' + shadowParts.join(',') + ' !important;}')
+          if (colors.subtitle) css.push('.subtitle{color:' + colors.subtitle + ' !important;}')
+          var colorStyle = document.createElement('style')
+          colorStyle.id = '__eid_splash_colors'
+          colorStyle.textContent = css.join('\n')
+          document.head.appendChild(colorStyle)
+        }
+        if (isVideo) {
+          // 这段脚本在 <head> 里执行，此时还没有 <body>：等页面解析完再插入视频
+          // （以前直接 document.body.insertBefore 会抛错被吞掉，视频封面从来没出现过）。
+          var addVideo = function () {
+            var video = document.createElement('video')
+            video.id = '__eid_splash_video'
+            video.src = url
+            video.autoplay = true
+            video.loop = true
+            video.muted = true
+            video.style.zIndex = '-2'
+            document.body.insertBefore(video, document.body.firstChild)
+          }
+          if (document.body) addVideo()
+          else document.addEventListener('DOMContentLoaded', addVideo)
+        }
+      } catch (e) { /* ignore */ }
+    })()
+  </script></head>
+<body>
+  <div class="wing left" id="wingL"></div>
+  <div class="wing right" id="wingR"></div>
+  <div class="bottom-fade"></div>
+
+  <div class="center">
+    <div class="kicker">283 Production</div>
+    <h1>Eidolon-SC</h1>
+    <div class="subtitle">偶像大师 闪耀色彩</div>
+  </div>
+
+  <div class="status-wrap">
+    <div class="status" id="status">正在准备……</div>
+    <div class="bar"></div>
+  </div>
+
+  <script src="faces.js"></script>
+  <script>
+    // 头像库来自立绘裁出来的人脸（faces.js）：同屏不重复，同一位偶像最多 2 次
+    const POOL = window.FACES || []
+    const IDOL_CAP = 2
+    function shuffle(a) {
+      const d = a.slice()
+      for (let i = d.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1))
+        const t = d[i]; d[i] = d[j]; d[j] = t
+      }
+      return d
+    }
+    /**
+     * 取一排的头像：
+     *   1. 同一张脸全屏只用一次；
+     *   2. 同一位偶像在同一排里，两两之间至少隔 4 个头像（排尾接排头也算相邻）。
+     */
+    const MIN_GAP = 4          // 中间至少夹 4 个
+    function takeRow(n, used) {
+      const picked = []
+      const where = new Map()   // 偶像 -> 已放置的位置列表
+      const order = shuffle(POOL)
+      let guard = 0
+      while (picked.length < n && guard < 4000) {
+        guard++
+        let seated = false
+        for (const it of order) {
+          if (used.has(it.f)) continue
+          const spots = where.get(it.i) || []
+          const i = picked.length
+          let ok = true
+          for (const p of spots) {
+            const d = Math.min(Math.abs(i - p), n - Math.abs(i - p))
+            if (d <= MIN_GAP) { ok = false; break }
+          }
+          if (!ok) continue
+          picked.push(it)
+          used.add(it.f)
+          where.set(it.i, spots.concat(i))
+          seated = true
+          break
+        }
+        if (!seated) {
+          // 实在排不下：放宽“隔 4 个”这一条，只保证同一张脸不重复
+          for (const it of order) {
+            if (used.has(it.f)) continue
+            picked.push(it)
+            used.add(it.f)
+            where.set(it.i, (where.get(it.i) || []).concat(picked.length - 1))
+            break
+          }
+        }
+      }
+      return picked
+    }
+    const rand = (a, b) => a + Math.random() * (b - a)
+    // 同一排（左右同一高度）同速同向：速度按排号只抽一次
+    let rowSpeeds = []
+    function speedFor(r) {
+      if (!rowSpeeds[r]) rowSpeeds[r] = Math.round(rand(76, 118))
+      return rowSpeeds[r]
+    }
+    const wingL = document.getElementById('wingL')
+    const wingR = document.getElementById('wingR')
+
+    // 布局参数：排数、头像大小、间距
+    const ROWS = 5              // 最多五排（窗口太矮时自动少排）
+    const MIN_SLOT = 64         // 每排至少要这么高，不够就少一排
+    const AV_RATIO = 0.74       // 头像占每排高度的比例（剩下的是上下留白，不重叠）
+    const AV_MAX = 240          // 头像最大直径
+    const CENTER_RATIO = 0.24   // 中间留白占宽度的比例
+    const SPEED = 88            // 所有排同一个速度，同向的排才能对齐
+
+    function buildWings() {
+      const used = new Set()
+      const W = window.innerWidth
+      const H = window.innerHeight
+      const slot = H / ROWS
+      const av = Math.min(slot * AV_RATIO, AV_MAX)
+      const gx = Math.round(av * 0.38)
+      const step = Math.round(av) + gx
+      const side = Math.max(0, Math.round((W * (1 - CENTER_RATIO)) / 2))
+      const perRow = Math.max(2, Math.ceil((side + step) / step) + 1)
+
+      for (const wing of [wingL, wingR]) {
+        wing.innerHTML = ''
+        wing.style.width = side + 'px'
+      }
+      if (side < 60) return
+
+      for (let r = 0; r < ROWS; r++) {
+        for (const wing of [wingL, wingR]) {
+          const row = document.createElement('div')
+          row.className = 'row' + (r % 2 ? ' reverse' : '')
+          const hand = takeRow(perRow * 2, used)
+          for (let i = 0; i < perRow * 2; i++) {
+            const cell = document.createElement('div')
+            cell.className = 'face'
+            cell.style.width = av + 'px'
+            cell.style.height = av + 'px'
+            cell.style.marginRight = gx + 'px'
+            const img = document.createElement('img')
+            img.src = 'faces/' + hand[i % hand.length].f + '.jpg'
+            img.alt = ''
+            cell.appendChild(img)
+            row.appendChild(cell)
+          }
+          row.style.setProperty('--shift', -(perRow * step) + 'px')
+          row.style.animationDuration = SPEED + 's'
+          row.style.animationDelay = '0s'
+          wing.appendChild(row)
+        }
+      }
+    }
+
+    /** 窗口变化：按高度定头像大小和排数，按宽度定每侧多宽；只改尺寸，不重新洗牌。 */
+    function layout() {
+      const W = window.innerWidth
+      const H = window.innerHeight
+      const side = Math.max(0, Math.round((W * (1 - CENTER_RATIO)) / 2))
+      // 每排至少 MIN_SLOT 高，放不下就少一排；最少 0 排 = 只剩标题。两侧太窄（<60px）也只剩标题。
+      const rows = side < 60 ? 0 : Math.min(ROWS, Math.floor(H / MIN_SLOT))
+      const slot = H / Math.max(rows, 1)
+      const av = Math.min(slot * AV_RATIO, AV_MAX)
+      const gx = Math.round(av * 0.38)
+      const step = Math.round(av) + gx
+      if (rows > 0) {
+        // 一开始太窄没建过头像，或者窗口变宽后一排不够长（滚动时会露出空隙）：按现在的尺寸重建。
+        const first = wingL.children[0]
+        const perSide = first ? first.children.length / 2 : 0
+        if (!first || perSide * step < side + step) buildWings()
+      }
+
+      for (const wing of [wingL, wingR]) {
+        wing.style.width = side + 'px'
+        const kids = wing.children
+        for (let r = 0; r < kids.length; r++) {
+          const row = kids[r]
+          const show = r < rows
+          row.style.display = show ? 'flex' : 'none'
+          if (!show) continue
+          row.style.top = Math.round(r * slot + (slot - av) / 2) + 'px'
+          const cells = row.children
+          for (let i = 0; i < cells.length; i++) {
+            const cell = cells[i]
+            cell.style.width = av + 'px'
+            cell.style.height = av + 'px'
+            cell.style.marginRight = gx + 'px'
+          }
+          row.style.setProperty('--shift', -(cells.length / 2 * step) + 'px')
+        }
+      }
+    }
+    buildWings()
+    layout()
+
+    // resize 时一帧只算一次，避免拖动时每个像素都重排
+    let queued = false
+    let lastW = window.innerWidth
+    let lastH = window.innerHeight
+    window.addEventListener('resize', () => {
+      if (queued) return
+      queued = true
+      requestAnimationFrame(() => {
+        queued = false
+        if (window.innerWidth === lastW && window.innerHeight === lastH) return
+        lastW = window.innerWidth
+        lastH = window.innerHeight
+        layout()
+      })
+    })
+
+    window.setStatus = function (text, isError) {
+      const el = document.getElementById('status')
+      el.textContent = text
+      el.className = 'status' + (isError ? ' err' : '')
+    }
+  </script>
+</body>
+</html>

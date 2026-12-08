@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <style>
+    html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+    body {
+      display: flex; align-items: flex-start; justify-content: flex-end;
+      -webkit-app-region: drag;
+      padding-right: 6px;
+      font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif;
+    }
+    .btns { display: flex; gap: 2px; -webkit-app-region: no-drag; padding-top: 4px; }
+    button {
+      width: 34px; height: 24px; padding: 0; margin: 0;
+      background: transparent; border: 0; border-radius: 5px;
+      color: rgba(255,255,255,0.92); font-size: 13px; font-weight: 300; line-height: 1;
+      cursor: pointer; display: flex; align-items: center; justify-content: center;
+      transition: background .15s, color .15s;
+    }
+    button:hover { background: rgba(255,255,255,0.16); color: #fff; }
+    button:active { background: rgba(255,255,255,0.28); }
+    #close:hover { background: rgba(232,17,35,0.85); }
+  </style>
+</head>
+<body>
+  <div class="btns">
+    <button id="min" title="最小化">—</button>
+    <button id="max" title="最大化">□</button>
+    <button id="close" title="关闭">×</button>
+  </div>
+  <script>
+    const send = (ch) => window.eidolonCtl && window.eidolonCtl.send(ch)
+    document.getElementById('min').onclick = () => send('win:min')
+    document.getElementById('max').onclick = () => send('win:max')
+    document.getElementById('close').onclick = () => send('win:close')
+  </script>
+</body>
+</html>
