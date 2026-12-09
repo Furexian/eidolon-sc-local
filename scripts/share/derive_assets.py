@@ -128,7 +128,12 @@ def derive_faces(corpus: Path, faces: Path) -> dict:
     used_fallback = 0
     made = 0
     entries = []
+    seen: set[str] = set()
     for i, path in enumerate(thumbs, 1):
+        # 私服和演出服会用同一个衣装编号，同一张嘴只留一张
+        if path.stem in seen:
+            continue
+        seen.add(path.stem)
         face, fallback = crop_face(path, detector)
         if face is None:
             continue
@@ -140,12 +145,13 @@ def derive_faces(corpus: Path, faces: Path) -> dict:
         if made % 250 == 0:
             print(f"  裁到 {made} 张……", flush=True)
     index = faces / "faces.js"
+    text = "window.FACES = " + json.dumps(entries, ensure_ascii=False, separators=(",", ":")) + ";\n"
     if entries or not index.is_file():
         faces.mkdir(parents=True, exist_ok=True)
-        index.write_text(
-            "window.FACES = " + json.dumps(entries, ensure_ascii=False, separators=(",", ":")) + ";\n",
-            encoding="utf-8",
-        )
+        index.write_text(text, encoding="utf-8")
+        # 启动画面读的是 desktop/faces.js，和 faces/ 同级，这里顺手写一份
+        if faces.name == "faces":
+            (faces.parent / "faces.js").write_text(text, encoding="utf-8")
     return {"faces": made, "fallback": used_fallback, "opencv": detector is not None}
 
 
