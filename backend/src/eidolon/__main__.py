@@ -359,9 +359,9 @@ async def _stand_fetch(args: argparse.Namespace) -> int:
     from eidolon.characters import load_characters
     from eidolon.config import stand_build_path_from_env
     from eidolon.mirror import Mirror
-    from eidolon.stand_fetch import fetch_stands
+    from eidolon.stand_fetch import ProgressHandler, fetch_stands
 
-    progress = logging.StreamHandler()  # the first fetch takes a quarter of an hour or so
+    progress = ProgressHandler()  # the first fetch takes a quarter of an hour or so
     progress.setFormatter(logging.Formatter("%(asctime)s %(message)s", "%H:%M:%S"))
     for name in ("eidolon.stand_fetch", "eidolon.mirror"):
         logging.getLogger(name).addHandler(progress)

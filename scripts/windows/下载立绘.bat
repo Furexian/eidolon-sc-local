@@ -12,6 +12,7 @@ set "EIDOLON_CHARACTERS_PATH=%APP%\characters\characters.toml"
 set "BUILD=%RUNTIME%\app\corpus\stand"
 if not exist "%PY%" goto fail
 echo 即将从 ShinyColorsDB 下载约 2 GB 的立绘，可中断后续传。素材仅供个人使用。
+echo 下载时会显示进度条：已完成套数 / 总套数、百分比、已下载大小、当前衣装。
 pause
 if not exist "%BUILD%" mkdir "%BUILD%"
 pushd "%APP%\backend" || goto fail

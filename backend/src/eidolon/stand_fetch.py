@@ -23,6 +23,7 @@ outfit the API lists without a place: the server keeps every outfit where the CD
 """
 
 import logging
+import sys
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -56,36 +57,98 @@ class FetchReport:
     """Why ShinyColorsDB could not be asked for the rest, if it could not."""
 
 
+BAR_WIDTH = 24
+LINE_WIDTH = 110
+_last_progress: str | None = None
+
+
+def _redraw(text: str) -> None:
+    """Draw a single line in place, so the progress bar does not scroll the console."""
+    global _last_progress
+    _last_progress = text[:LINE_WIDTH].ljust(LINE_WIDTH)
+    sys.stderr.write("\r" + _last_progress)
+    sys.stderr.flush()
+
+
+def _clear_line() -> None:
+    global _last_progress
+    _last_progress = None
+    sys.stderr.write("\r" + " " * LINE_WIDTH + "\r")
+    sys.stderr.flush()
+
+
+class ProgressHandler(logging.StreamHandler):
+    """把普通日志写在进度条上方，写完整行后再把进度条画回来，别让日志把条挤花。"""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            message = self.format(record)
+            sys.stderr.write("\r" + " " * LINE_WIDTH + "\r" + message + "\n")
+            if _last_progress is not None:
+                sys.stderr.write("\r" + _last_progress)
+            sys.stderr.flush()
+        except Exception:  # noqa: BLE001 - logging never raises out of a handler
+            self.handleError(record)
+
+
+def _draw_progress(done: int, total: int, moved: int, label: str) -> None:
+    ratio = done / total if total else 0.0
+    filled = int(BAR_WIDTH * ratio)
+    bar = "#" * filled + "-" * (BAR_WIDTH - filled)
+    _redraw(f"[{bar}] {done}/{total}  {ratio * 100:5.1f}%  {moved / 1_000_000:6.1f} MB  {label}")
+
+
 async def fetch_stands(build: Path, characters: Iterable[Character], mirror: Mirror) -> FetchReport:
     source = source_directory(build)
     manifest = read_manifest(source)
     entries = {entry.get("path"): entry for entry in manifest or []}
     report = FetchReport()
+
+    # 先把要下的衣装列清楚，才知道总数，进度条才不是假的。
+    jobs: list[tuple[Character, Dress, str, str, str]] = []
+    listed = [character for character in characters if character.idol_id is not None]
     try:
-        for character in characters:
-            if character.idol_id is None:
-                continue
+        for index, character in enumerate(listed, 1):
+            _redraw(f"正在读取衣装清单 {index}/{len(listed)} 位角色：{character.name}")
             for dress in await mirror.dresses(character.idol_id):
                 for category in CATEGORIES:
                     if category not in dress.stands:
                         continue
                     outfit_id = f"{category}/{dress.enza_id}"
                     cdn_path = dress.stands[category] or f"spine/idols/{outfit_id}/"
-                    if await _fetch_outfit(mirror, source, outfit_id, cdn_path, dress, report):
-                        entries[outfit_path(outfit_id)] = {
-                            "path": outfit_path(outfit_id),
-                            "category": category,
-                            "idolId": character.idol_id,
-                            "idolName": character.name,
-                            "enzaId": dress.enza_id,
-                            "dressName": dress.name,
-                            "dressType": dress.type,
-                        }
+                    jobs.append((character, dress, category, cdn_path, outfit_id))
     except MirrorError as e:
         report.error = str(e)
-    finally:
-        if manifest is not None or entries:  # having fetched nothing ever is not an empty source
-            write_json(source / MANIFEST, [entries[path] for path in sorted(entries, key=str)])
+        jobs = []
+    _clear_line()
+
+    total = len(jobs)
+    for index, (character, dress, category, cdn_path, outfit_id) in enumerate(jobs, 1):
+        _draw_progress(index, total, report.fetched_bytes, f"{character.name} {dress.name}")
+        try:
+            fetched = await _fetch_outfit(mirror, source, outfit_id, cdn_path, dress, report)
+        except MirrorError as e:
+            report.error = str(e)
+            break
+        if fetched:
+            entries[outfit_path(outfit_id)] = {
+                "path": outfit_path(outfit_id),
+                "category": category,
+                "idolId": character.idol_id,
+                "idolName": character.name,
+                "enzaId": dress.enza_id,
+                "dressName": dress.name,
+                "dressType": dress.type,
+            }
+    if total:
+        _draw_progress(total, total, report.fetched_bytes, "完成" if not report.error else "中断")
+        sys.stderr.write("\n")
+        sys.stderr.flush()
+    else:
+        _clear_line()
+
+    if manifest is not None or entries:  # having fetched nothing ever is not an empty source
+        write_json(source / MANIFEST, [entries[path] for path in sorted(entries, key=str)])
     return report
 
 
