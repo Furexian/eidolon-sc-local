@@ -30,7 +30,7 @@ from eidolon.reply_format import Segment
 from eidolon.wardrobe import Worn
 
 Role = Literal["user", "character"]
-EventKind = Literal["hung_up", "gift", "ended", "unwell"]
+EventKind = Literal["hung_up", "gift", "ended", "unwell", "missed_call"]
 PhotoStatus = Literal["pending", "ready", "failed"]
 """A photo being generated, sent, or not sent after all."""
 PhotoFailure = Literal["timeout", "service_error", "bad_image", "own_key_failed", "used_up",
@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS relationship_resets (
     user_id TEXT NOT NULL REFERENCES users(id),
     character_id TEXT NOT NULL,
     generation TEXT NOT NULL,
+    generation_index INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (user_id, character_id)
 );
 -- A Google or GitHub identity a user signs in with; each belongs to one user only.
@@ -380,9 +381,12 @@ class ConversationEvent:
 
     def shown(self) -> dict:
         """As the browser is told it: whether she liked the gift is for her prompt alone;
-        which gift, for a gift's only; since when she is unwell, for her being unwell's."""
+        which gift, for a gift's only; since when she is unwell, for her being unwell's;
+        她打来过的那一通，first_day 是打来的时刻、days_ago 是第几次没接。"""
         hidden = {"liked"} | ({"gift_id"} if self.gift_id is None else set()) | (
-            {"first_day", "days_ago"} if self.kind != "unwell" else set()
+            {"first_day", "days_ago"}
+            if self.kind not in ("unwell", "missed_call")
+            else set()
         )
         return {k: v for k, v in asdict(self).items() if k not in hidden}
 
@@ -726,9 +730,27 @@ class Store:
         await self._db.write(write_profile, user_id, profile)
 
     async def create_conversation(self, user_id: str, character_id: str) -> Conversation:
-        conversation = Conversation(uuid.uuid4().hex, user_id, character_id, _now())
-        await self._db.write(_insert_conversation, conversation)
-        return conversation
+        """Start a conversation with her, counting a generation: the first one is the first
+        generation, and every one begun after it — after 「回到开始」 or after she ended the
+        last one — is the next. The count stays inside the software: neither the player nor
+        the character is ever told of it."""
+
+        def begin(db: sqlite3.Connection) -> Conversation:
+            conversation = Conversation(uuid.uuid4().hex, user_id, character_id, _now())
+            _insert_conversation(db, conversation)
+            hers = _conversations(db, user_id, character_id)
+            # 她之前有过几段对话，就至少是第几世代：旧数据没有计数也不至于倒退。
+            previous = len(hers) - 1
+            db.execute(
+                "INSERT INTO relationship_resets (user_id, character_id, generation,"
+                " generation_index) VALUES(?,?,?,?)"
+                " ON CONFLICT(user_id,character_id) DO UPDATE SET"
+                " generation_index=MAX(COALESCE(relationship_resets.generation_index,0), ?) + 1",
+                (user_id, character_id, conversation.id, max(previous, 1), previous),
+            )
+            return conversation
+
+        return await self._db.write(begin)
 
     async def get_conversation(self, conversation_id: str) -> Conversation | None:
         return await self._db.read(_conversation, conversation_id)
@@ -753,8 +775,14 @@ class Store:
                 delete_conversation_data(db, conversation.id, present)
             fresh = Conversation(fresh_id, user_id, character_id, _now())
             _insert_conversation(db, fresh)
-            db.execute("INSERT INTO relationship_resets VALUES(?,?,?) ON CONFLICT(user_id,character_id)"
-                       " DO UPDATE SET generation=excluded.generation", (*scope, fresh.id))
+            # 回到开始算下一代：她之前有多少段对话，就至少是第几世代，旧数据也不倒退。
+            db.execute("INSERT INTO relationship_resets (user_id, character_id, generation,"
+                       " generation_index) VALUES(?,?,?,?)"
+                       " ON CONFLICT(user_id,character_id) DO UPDATE SET"
+                       " generation=excluded.generation,"
+                       " generation_index=MAX(COALESCE(relationship_resets.generation_index,0),"
+                       " excluded.generation_index - 1) + 1",
+                       (*scope, fresh.id, max(len(previous), 1) + 1))
             return fresh
 
         return await self._db.write(reset)
@@ -833,6 +861,11 @@ class Store:
         """The picture of the photo, sent, in one of the user's conversations; None if there
         is none such."""
         return await self._db.read(_photo_image, photo_id, user_id)
+
+    async def missed_call(self, conversation_id: str, at: str) -> ConversationEvent:
+        """她打过电话而用户没接（或正在通话）：记一条对话事件，对话里用括号旁白提示。
+        `first_day` 是她打来的时刻，`days_ago` 是这是第几次没接。"""
+        return await self._db.write(_missed_call, conversation_id, at)
 
     async def hang_up(self, conversation_id: str) -> ConversationEvent:
         """Record that she hung up on the user in the conversation, now (`hung_up`), unless
@@ -944,6 +977,7 @@ def _open(db: sqlite3.Connection) -> None:
     _add_missing_columns(db, "messages", ("hurt",), "REAL")
     _add_missing_columns(db, "messages", ("out_of_line",), "INTEGER")
     _add_missing_columns(db, "conversations", ("title",), "TEXT")
+    _add_missing_columns(db, "relationship_resets", ("generation_index",), "INTEGER NOT NULL DEFAULT 0")
     _add_missing_columns(db, "conversation_events", ("gift_id",), "TEXT")
     _add_missing_columns(db, "conversation_events", ("liked",), "INTEGER NOT NULL DEFAULT 0")
     _add_missing_columns(db, "conversation_events", ("first_day",), "TEXT")
@@ -1587,14 +1621,16 @@ def add_gift(
 ) -> Conversation:
     """Record the user's giving the character the gift, now, whether she liked it, with how
     it changed her affinity, if it did, through `db`, in the transaction the gift is given
-    in (`Happenings.give`); returns the conversation it is recorded in: her newest, her
-    current one (GLOSSARY.md「当前对话」), if she has not ended it, else one begun for it,
-    which is her current one from then on. Where it goes is chosen in the same transaction
-    it is recorded in, so it never goes into one she ends meanwhile."""
+    in (`Happenings.give`); returns the conversation it is recorded in: her newest one,
+    ended or not, so the gift shows at the bottom of the chat record the user is reading;
+    only a character with no conversation at all gets one begun for it. Where it goes is
+    chosen in the same transaction it is recorded in, so it never goes into one she ends
+    meanwhile."""
     hers = _conversations(db, user_id, character_id)
-    conversation = hers[0] if hers and read_ended(db, hers[0].id) is None else None
-    if conversation is None:
-        conversation = Conversation(uuid.uuid4().hex, user_id, character_id, _now())
+    conversation = hers[0] if hers else Conversation(
+        uuid.uuid4().hex, user_id, character_id, _now()
+    )
+    if not hers:
         _insert_conversation(db, conversation)
     _insert_event(db, conversation.id, "gift", _now(), affinity, gift_id, liked)
     return conversation
@@ -1622,6 +1658,16 @@ def add_unwell(
     return _insert_event(
         db, conversation.id, "unwell", before, first_day=first_day.isoformat(),
         days_ago=days_ago,
+    )
+
+
+def _missed_call(db: sqlite3.Connection, conversation_id: str, at: str) -> ConversationEvent:
+    nth = db.execute(
+        "SELECT COUNT(*) FROM conversation_events WHERE conversation_id = ? AND kind = 'missed_call'",
+        (conversation_id,),
+    ).fetchone()[0] + 1
+    return _insert_event(
+        db, conversation_id, "missed_call", at, first_day=at, days_ago=nth
     )
 
 

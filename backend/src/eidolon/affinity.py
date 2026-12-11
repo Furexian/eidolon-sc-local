@@ -109,6 +109,11 @@ OUT_OF_LINE_STEP = -5.0
 """How much a turn out of line (GLOSSARY.md「不该说的话」) lowers it, whatever its level: eight
 of them take trust to a cooldown."""
 
+INTIMATE_OUT_OF_LINE_STEP = -12.0
+"""How much a turn out of line lowers it once she is intimate with the user: too close to
+part with the user over it, she does not end the conversation but lets it weigh on how she
+feels, and it takes far more off her affinity than an ordinary turn out of line."""
+
 OUT_OF_LINE_HURT = 6.0
 """How much a turn out of line hurts her, whatever its level (`hurt`)."""
 
@@ -187,6 +192,12 @@ COOLDOWN_GIFT_STEP = 3.0
 likes it: four bring her out of one begun at 0, sooner than recovery would."""
 
 JOB_DONE_STEP = 0.5
+
+KEPT_APPOINTMENT_STEP = 2.0
+"""守约：约好的电话打来、你接了，好感加这么多。"""
+
+MISSED_APPOINTMENT_STEP = -3.0
+"""毁约：约好的电话你没接、拒接或忙线，好感降这么多。"""
 """How much a job of hers the producer placed in their schedule raises it once done, whatever
 its length and category, in a cooldown too: about an uncommon gift, short of a day's turns."""
 
@@ -393,7 +404,7 @@ _PARTINGS: dict[Parting, str] = {
 }
 """For the turn she parts with the producer after: she replies first."""
 
-EndsFor = Literal["out_of_line", "fed_up", "cooldown"]
+EndsFor = Literal["out_of_line", "fed_up", "cooldown", "her_choice"]
 """Why she hangs up on the user in a call, or ends the conversation outside one: out of line
 once too often, the latest turns having hurt her too much, or a cooldown
 begun."""
@@ -495,6 +506,23 @@ def hurt(judged: Judged | None) -> float:
     return LEVEL_HURTS[judged.level] + (INCONSIDERATE_HURT if inconsiderate else 0.0)
 
 
+def deeply_upsets(judged: Judged | None, intimate: bool) -> bool:
+    """Whether the turn, as `judged`, is out of line while she is intimate with the user:
+    it takes `INTIMATE_OUT_OF_LINE_STEP` off her affinity and she is very unhappy, but she
+    neither warns the user nor parts with them over it."""
+    return judged is not None and judged.out_of_line and intimate
+
+
+def weighed(judged: Judged | None, intimate: bool = False) -> tuple[float, bool]:
+    """How much the turn, as `judged`, counts towards her parting with the user later
+    (`ends`, `warns`): how much it hurt her (`hurt`) and whether it was out of line. A turn
+    that `deeply_upsets` her counts for nothing: its weight is on her affinity, so that once
+    she is no longer intimate she warns the user before she parts with them, as ever."""
+    if deeply_upsets(judged, intimate):
+        return 0.0, False
+    return hurt(judged), judged is not None and judged.out_of_line
+
+
 def _fed_up_at(judged: Judged) -> float:
     """How much the latest turns may hurt her before she parts with the user, by where she
     is as the turn `judged` is taken."""
@@ -512,18 +540,26 @@ def _lately(hurts: Sequence[float]) -> float:
 
 
 def ends(
-    judged: Judged | None, cools: bool, out_of_line_before: int, hurt_before: Sequence[float]
+    judged: Judged | None,
+    cools: bool,
+    out_of_line_before: int,
+    hurt_before: Sequence[float],
+    intimate: bool = False,
 ) -> EndsFor | None:
     """Whether she hangs up after a turn of a call, or ends the conversation after a typed
     turn, as it is `judged` (None if it was not), and why: it `cools` her into a cooldown, or
     is out of line once too often, the user having been `out_of_line_before` times already
     (in the call; in the conversation's latest typed turns), or it has the latest turns take
     too much off her affinity, those before it having taken `hurt_before` each, the latest
-    last. Never if it was not judged."""
+    last. Never if it was not judged. Once `intimate`, a turn out of line does not end it:
+    it weighs on her affinity instead (`INTIMATE_OUT_OF_LINE_STEP`)."""
     if judged is None:
         return None
     if cools:
         return "cooldown"
+    if deeply_upsets(judged, intimate):
+        # 亲密时的越界只记在好感上（见 `weighed`），不因它结束，也不算进结束的累计。
+        return None
     if judged.out_of_line and out_of_line_before + 1 >= OUT_OF_LINE_PER_CALL:
         return "out_of_line"
     if _lately([*hurt_before, hurt(judged)]) >= _fed_up_at(judged):
@@ -532,13 +568,20 @@ def ends(
 
 
 def warns(
-    judged: Judged | None, cools: bool, out_of_line_before: int, hurt_before: Sequence[float]
+    judged: Judged | None,
+    cools: bool,
+    out_of_line_before: int,
+    hurt_before: Sequence[float],
+    intimate: bool = False,
 ) -> bool:
     """Whether she warns the user she will hang up, or not want to talk, should it go on,
     after a turn, as for `ends`: the turn has how much the latest turns hurt her get to
     `WARNS_AT`, from below (`HER_DAYS_WARNS_AT` in her days), and she does not part with the
     user after it."""
-    if judged is None or cools or ends(judged, cools, out_of_line_before, hurt_before):
+    if judged is None or cools or ends(judged, cools, out_of_line_before, hurt_before, intimate):
+        return False
+    if deeply_upsets(judged, intimate):
+        # 亲密及以上她不为一句越界威胁要走：她只是非常不开心，这话由胶囊说。
         return False
     warns_at = _warns_at(judged)
     return _lately(hurt_before) < warns_at <= _lately([*hurt_before, hurt(judged)])
@@ -548,13 +591,16 @@ def warns(
 class Change:
     """How affinity changed, kept with what changed it (her reply, a gift) for the browser to
     show: up or down, to which tier and whether that is another, and whether a cooldown began
-    or, as only a gift does, ended with it. Neither why nor by how much."""
+    or, as only a gift does, ended with it. Neither why nor by how much; `deeply_upset` says
+    only that a turn out of line was let weigh on her feelings instead of ending the
+    conversation, as it does once she is intimate."""
 
     up: bool
     tier_changed: bool
     tier: Tier
     cooldown: bool
     thawed: bool = False
+    deeply_upset: bool = False
 
 
 def _gift_step(rarity: Rarity, liked: bool, warmed: bool, cooling: bool) -> float:
@@ -631,7 +677,13 @@ class Affinities:
         today = day_of(now).isoformat()
         gained_today = gained if gained_on == today else 0.0
         considerate_today = considerate if gained_on == today else 0.0
-        step = _limited(judged.step, GAINS_PER_DAY - gained_today)
+        intimate = before.tier == "intimate"
+        deeply_upset = deeply_upsets(judged, intimate)
+        step = judged.step
+        if deeply_upset:
+            # 亲密及以上她不会为一句越界结束对话：伤害记到好感上，比平常的越界重得多。
+            step = INTIMATE_OUT_OF_LINE_STEP
+        step = _limited(step, GAINS_PER_DAY - gained_today)
         more = _limited(judged.considerate_step, CONSIDERATE_GAINS_PER_DAY - considerate_today)
         after = before.stepped(step + more)
         value = after.value
@@ -645,6 +697,7 @@ class Affinities:
                 tier_changed=after.tier != before.tier,
                 tier=after.tier,
                 cooldown=after.cooling and not before.cooling,
+                deeply_upset=deeply_upset,
             )
         db.execute(
             "INSERT OR REPLACE INTO affinities (user_id, character_id, value,"
@@ -681,6 +734,18 @@ class Affinities:
         if thawed or (not after.cooling and after.value != before.value):
             change = Change(True, after.tier != before.tier, after.tier, False, thawed)
         return change, Status(after.tier, after.cooldown_until)
+
+    def appointment_kept(
+        self, db: sqlite3.Connection, user_id: str, character_id: str
+    ) -> None:
+        """守约：约好的电话她打来、你接了，好感加一点，不受每天的限额约束。"""
+        self._raise(db, user_id, character_id, lambda _: KEPT_APPOINTMENT_STEP)
+
+    def appointment_missed(
+        self, db: sqlite3.Connection, user_id: str, character_id: str
+    ) -> None:
+        """毁约：约好的电话你没接、拒接或忙线，好感降一点。"""
+        self._raise(db, user_id, character_id, lambda _: MISSED_APPOINTMENT_STEP)
 
     def job_done(self, db: sqlite3.Connection, user_id: str, character_id: str) -> None:
         """Raise the user's affinity with the character for a job of hers in their schedule

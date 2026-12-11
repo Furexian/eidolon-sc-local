@@ -51,6 +51,8 @@
       border: 1px solid rgba(255,186,214,0.18);
     }
 
+    .face.missing { visibility: hidden; }
+
     .center {
       position: fixed; inset: 0; display: flex; flex-direction: column;
       align-items: center; justify-content: center; text-align: center;
@@ -172,8 +174,14 @@
 
   <script src="faces.js"></script>
   <script>
-    // 头像库来自立绘裁出来的人脸（faces.js）：同屏不重复，同一位偶像最多 2 次
-    const POOL = window.FACES || []
+    // 头像库来自立绘裁出来的人脸（faces.js）：同屏不重复，同一位偶像最多 2 次。
+    // 只下载了部分角色时，faces.js 里仍然列着全部条目，但 faces/ 目录里只有裁好的那几张，
+    // 照单全收就会出现空白圆圈。桌面端把实际存在的文件名用 ?filtered=1&faces=... 传进来，
+    // 这里只留这些；没传（比如单独打开这个页面）就还是用全部。
+    const splashParams = new URLSearchParams(location.search)
+    const ONLY_AVAILABLE = splashParams.get('filtered') === '1'
+    const AVAILABLE = new Set((splashParams.get('faces') || '').split(',').filter(Boolean))
+    const POOL = (window.FACES || []).filter((it) => !ONLY_AVAILABLE || AVAILABLE.has(it.f))
     const IDOL_CAP = 2
     function shuffle(a) {
       const d = a.slice()
@@ -259,13 +267,19 @@
         wing.innerHTML = ''
         wing.style.width = side + 'px'
       }
-      if (side < 60) return
+      if (side < 60 || POOL.length === 0) return
 
       for (let r = 0; r < ROWS; r++) {
         for (const wing of [wingL, wingR]) {
           const row = document.createElement('div')
           row.className = 'row' + (r % 2 ? ' reverse' : '')
-          const hand = takeRow(perRow * 2, used)
+          let hand = takeRow(perRow * 2, used)
+          if (!hand.length) {
+            // 头像用完了（只下了几位角色时很容易）：清空占用重来，宁可重复也不留空。
+            used.clear()
+            hand = takeRow(perRow * 2, used)
+          }
+          if (!hand.length) continue
           for (let i = 0; i < perRow * 2; i++) {
             const cell = document.createElement('div')
             cell.className = 'face'
@@ -275,6 +289,8 @@
             const img = document.createElement('img')
             img.src = 'faces/' + hand[i % hand.length].f + '.jpg'
             img.alt = ''
+            // 兜底：万一文件在运行中被删了，就整格藏起来，也别露出破图图标。
+            img.addEventListener('error', () => cell.classList.add('missing'))
             cell.appendChild(img)
             row.appendChild(cell)
           }

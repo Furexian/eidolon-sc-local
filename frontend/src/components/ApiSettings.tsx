@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -75,14 +75,42 @@ const KEY_OF: Record<string, string> = {
 
 type TestResult = { ok: boolean | null; message: string };
 
+type Note = { text: string; ok: boolean; key: number };
+/** 反馈窗口在每一项的输入框上方出现，五秒后自己消失。 */
+const NOTE_MS = 5000;
+
 export function ApiSettings() {
   const [values, setValues] = useState<Record<string, string>>({});
   const [envPath, setEnvPath] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
-  const [notice, setNotice] = useState("");
-  const [results, setResults] = useState<Record<string, TestResult>>({});
+  const [notes, setNotes] = useState<Record<string, Note>>({});
+  const timers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  const seq = useRef(0);
   // 密钥默认遮住，点眼睛才显示这一项（截图、录屏、旁边有人时不会露出来）
   const [shown, setShown] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    const running = timers.current;
+    return () => {
+      Object.values(running).forEach((timer) => clearTimeout(timer));
+    };
+  }, []);
+
+  /** 在某一项的输入框上方弹一条反馈，五秒后淡出并移除。 */
+  const showNote = (service: string, text: string, ok: boolean) => {
+    seq.current += 1;
+    const key = seq.current;
+    setNotes((current) => ({ ...current, [service]: { text, ok, key } }));
+    if (timers.current[service]) clearTimeout(timers.current[service]);
+    timers.current[service] = setTimeout(() => {
+      setNotes((current) => {
+        if (!current[service] || current[service].key !== key) return current;
+        const next = { ...current };
+        delete next[service];
+        return next;
+      });
+    }, NOTE_MS);
+  };
 
   useEffect(() => {
     fetch("/api/local/api-keys")
@@ -98,7 +126,6 @@ export function ApiSettings() {
 
   const run = async (card: Card, verb: "save" | "test") => {
     setBusy(verb + ":" + card.service);
-    setNotice("");
     const key = (values[KEY_OF[card.service]] ?? "").trim();
     const payload = card.env(key);
     try {
@@ -109,7 +136,8 @@ export function ApiSettings() {
           body: JSON.stringify({ service: card.service, values: payload }),
         });
         const data = (await res.json()) as TestResult;
-        setResults((current) => ({ ...current, [card.service]: data }));
+        const mark = data.ok === true ? "✓ " : data.ok === false ? "✗ " : "… ";
+        showNote(card.service, mark + data.message, data.ok !== false);
         return;
       }
       const res = await fetch("/api/local/api-keys", {
@@ -117,13 +145,23 @@ export function ApiSettings() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ values: payload }),
       });
-      if (!res.ok) throw new Error(String(res.status));
-      setNotice("已保存，正在重启后端……");
+      if (!res.ok) {
+        let detail = "";
+        try {
+          const data = (await res.json()) as { detail?: unknown };
+          if (typeof data?.detail === "string") detail = data.detail;
+        } catch {
+          // 不是 JSON 就用状态码
+        }
+        showNote(card.service, "保存失败：" + (detail || `服务返回 ${res.status}`), false);
+        return;
+      }
+      showNote(card.service, "已保存，正在重启后端……", true);
       for (let i = 0; i < 40; i++) {
         await new Promise((r) => setTimeout(r, 700));
         try {
           if ((await fetch("/api/health")).ok) {
-            setNotice("已保存并生效。");
+            showNote(card.service, "已保存并生效。", true);
             break;
           }
         } catch {
@@ -131,7 +169,11 @@ export function ApiSettings() {
         }
       }
     } catch {
-      setNotice(verb === "save" ? "保存失败，请检查软件目录的写入权限。" : "测试请求失败。");
+      showNote(
+        card.service,
+        verb === "save" ? "保存失败，请检查软件目录的写入权限。" : "测试请求失败。",
+        false,
+      );
     } finally {
       setBusy(null);
     }
@@ -163,20 +205,47 @@ export function ApiSettings() {
         {envPath && <p className="text-meta text-muted-foreground">文件位置：{envPath}</p>}
       </section>
 
-      {notice && (
-        <p className="rounded-lg border border-border bg-foreground/5 px-3 py-2 text-body text-foreground">{notice}</p>
-      )}
+      <style>{`
+        .api-note {
+          position: absolute; right: 0; bottom: calc(100% + 6px);
+          z-index: 20; pointer-events: none;
+          max-width: 70%;
+          padding: 7px 10px; border-radius: 8px;
+          font-size: 12px; line-height: 1.45; text-align: left;
+          background: var(--card, #1b1b22); color: #e9e7ee;
+          border: 1px solid var(--border, #33333d);
+          box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+          opacity: 0;
+          animation: api-note-in-out 5s ease forwards;
+        }
+        .api-note-ok { color: #86efac; border-color: rgba(134, 239, 172, 0.45); }
+        .api-note-err { color: #fca5a5; border-color: rgba(252, 165, 165, 0.45); }
+        @keyframes api-note-in-out {
+          0%   { opacity: 0; transform: translateY(5px); }
+          8%   { opacity: 1; transform: translateY(0); }
+          86%  { opacity: 1; transform: translateY(0); }
+          100% { opacity: 0; transform: translateY(-5px); }
+        }
+      `}</style>
 
       <div className="flex flex-col gap-4">
         {CARD_LIST.map((card, index) => {
-          const result = results[card.service];
           return (
             <section key={card.service} className="flex flex-col gap-2 rounded-xl border border-border p-4">
               <h2 className="text-subtitle text-foreground">
                 {index + 1}. {card.title}
               </h2>
               <p className="text-meta text-muted-foreground">{card.missing}</p>
-              <label className="flex flex-col gap-1">
+              <label className="relative flex flex-col gap-1">
+                {notes[card.service] && (
+                  <span
+                    key={notes[card.service].key}
+                    role="status"
+                    className={"api-note " + (notes[card.service].ok ? "api-note-ok" : "api-note-err")}
+                  >
+                    {notes[card.service].text}
+                  </span>
+                )}
                 <span className="text-meta font-medium text-foreground">API Key</span>
                 <div className="flex items-center gap-2">
                   <Input
@@ -207,16 +276,6 @@ export function ApiSettings() {
                 <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void run(card, "test")}>
                   {busy === "test:" + card.service ? "测试中……" : "测试"}
                 </Button>
-                {result && (
-                  <span
-                    className={
-                      result.ok === true ? "text-meta text-green-700 dark:text-green-500" : "text-meta text-destructive"
-                    }
-                  >
-                    {result.ok === true ? "✓ " : "✗ "}
-                    {result.message}
-                  </span>
-                )}
               </div>
             </section>
           );

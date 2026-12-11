@@ -17,6 +17,24 @@ export type Drawing = { all: boolean; result: DrawResult | null };
 /** 一次揭晓里依次淡入的间隔。 */
 const STAGGER_MS = 120;
 
+type Group = { drawn: Drawn; count: number; key: string };
+
+/** 把抽到的东西按礼物合并：重复的合成一格，记下件数。 */
+function groupDrawn(drawn: Drawn[]): Group[] {
+  const order: string[] = [];
+  const groups = new Map<string, Group>();
+  for (const item of drawn) {
+    const key = item.kind === "reset_card" ? "reset_card" : `gift:${item.gift_id}`;
+    const found = groups.get(key);
+    if (found) found.count += 1;
+    else {
+      groups.set(key, { drawn: item, count: 1, key });
+      order.push(key);
+    }
+  }
+  return order.map((key) => groups.get(key)!);
+}
+
 /**
  * 抽奖弹窗（DESIGN.md「玩法页」）：居中的 `Dialog`，先是礼物盒图标跳约 0.9 秒（减少动态效果时不跳），
  * 然后抽到的东西放大淡入。单抽是一件大的，下面「送给谁…」（抽到礼物时，点了打开这件的送礼面板）、
@@ -50,14 +68,14 @@ export function DrawDialog({
             <GiftIcon aria-hidden className="size-16 text-muted-foreground motion-safe:animate-hop" />
           </div>
         ) : drawing?.all ? (
-          <ul className="grid grid-cols-3 gap-3 py-2">
-            {result.drawn.map((d, i) => (
+          <ul className="grid max-h-[25rem] grid-cols-4 gap-3 overflow-y-auto py-2 pr-1">
+            {groupDrawn(result.drawn).map((group, i) => (
               <li
-                key={i}
+                key={group.key}
                 style={{ animationDelay: `${i * STAGGER_MS}ms` }}
                 className="motion-safe:animate-in motion-safe:fade-in motion-safe:zoom-in-90 motion-safe:fill-mode-both"
               >
-                <DrawnItem drawn={d} catalog={catalog} />
+                <DrawnItem drawn={group.drawn} catalog={catalog} count={group.count} />
               </li>
             ))}
           </ul>
@@ -88,7 +106,7 @@ export function DrawDialog({
  * 抽到的一样东西：礼物是 `bg-muted` 圆角方块里的插画、名字、稀有度，稀有的插画角上一个闪光图标；
  * 重置卡是它的插画、「重置卡」、「很少见」。大的（单抽）稀有度写成 Badge，重置卡多一句说明。
  */
-function DrawnItem({ drawn, catalog, isLarge = false }: { drawn: Drawn; catalog: Map<string, GiftInfo>; isLarge?: boolean }) {
+function DrawnItem({ drawn, catalog, isLarge = false, count = 1 }: { drawn: Drawn; catalog: Map<string, GiftInfo>; isLarge?: boolean; count?: number }) {
   const gift = drawn.kind === "gift" ? catalog.get(drawn.gift_id) : undefined;
   const name = gift ? gift.name : drawn.kind === "reset_card" ? t.drawing.resetCard.name : "";
   const rarity = gift ? t.rarity[gift.rarity] : t.drawing.resetCard.rarity;
@@ -97,6 +115,16 @@ function DrawnItem({ drawn, catalog, isLarge = false }: { drawn: Drawn; catalog:
     <div className={cn("flex flex-col items-center text-center", isLarge ? "gap-2" : "gap-1")}>
       <GiftTile gift={gift} isResetCard={drawn.kind === "reset_card"} size={isLarge ? "large" : "fill"}>
         {isRare && <RareIcon className={cn("absolute text-foreground", isLarge ? "top-2 right-2 size-5" : "top-1 right-1 size-4")} />}
+        {count > 1 && (
+          <span
+            className={cn(
+              "absolute rounded-md bg-background/90 font-medium tabular-nums text-foreground",
+              isLarge ? "right-2 bottom-2 px-2 py-0.5 text-sm" : "right-1 bottom-1 px-1.5 py-0.5 text-meta",
+            )}
+          >
+            ×{count}
+          </span>
+        )}
       </GiftTile>
       <p className={isLarge ? "text-header" : "text-sm"}>{name}</p>
       {isLarge && (isRare || !gift) ? (

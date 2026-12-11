@@ -180,11 +180,25 @@ export const GIFT_FILTERS: readonly GiftFilter[] = ["all", "food", "drink", "flo
 /** 持有的一件礼物和件数。 */
 export type Held = { gift: GiftInfo; count: number };
 
-/** 我的礼物网格里列的：背包里属于 `filter` 这一类的，按背包的顺序；目录里找不到的不列。 */
+/** 网格里的顺序：先按稀有度从高到低（稀有、少见、普通），同一稀有度里按吃的、饮品、花草、小物件，再按目录顺序。 */
+const RARITY_ORDER: Record<Rarity, number> = { rare: 0, uncommon: 1, common: 2 };
+const CATEGORY_ORDER: Record<Category, number> = { food: 0, drink: 1, flower: 2, trinket: 3 };
+export function sortHeld(held: Held[], catalog: GiftInfo[]): Held[] {
+  const rank = new Map(catalog.map((gift, index) => [gift.id, index]));
+  return [...held].sort(
+    (a, b) =>
+      RARITY_ORDER[a.gift.rarity] - RARITY_ORDER[b.gift.rarity] ||
+      CATEGORY_ORDER[a.gift.category] - CATEGORY_ORDER[b.gift.category] ||
+      (rank.get(a.gift.id) ?? 0) - (rank.get(b.gift.id) ?? 0),
+  );
+}
+
+/** 我的礼物网格里列的：背包里属于 `filter` 这一类的，排好序；目录里找不到的不列。 */
 export function shownGifts(backpack: Owned[], catalog: GiftInfo[], filter: GiftFilter): Held[] {
   const byId = new Map(catalog.map((g) => [g.id, g]));
-  return backpack.flatMap(({ gift_id, count }) => {
+  const held = backpack.flatMap(({ gift_id, count }) => {
     const gift = byId.get(gift_id);
     return gift && (filter === "all" || gift.category === filter) ? [{ gift, count }] : [];
   });
+  return sortHeld(held, catalog);
 }

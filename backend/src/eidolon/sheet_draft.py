@@ -189,7 +189,7 @@ def _draft_instructions(character: Character, kind: str) -> str:
     sections = "\n".join(f"## {s}" for s in SECTIONS)
     return f"""\
 你在为一个角色扮演对话系统撰写《偶像大师 闪耀色彩》的偶像{character.name}的人设。\
-这份人设会完整放进对话模型的系统提示词里，由对话模型扮演她和制作人（用户）对话。
+这份人设会完整放进对话模型的系统提示词里，由对话模型扮演她和制作人对话。
 根据下面她出场的{kind}，用中文、以第二人称（「你是……」）写出人设，依次包含这些小节，小节标题照抄：
 {sections}
 

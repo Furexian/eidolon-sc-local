@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>立绘下载</title>
+  <style>
+    :root {
+      --bg: #f6f4f1;
+      --card: #ffffff;
+      --line: #e7e2dc;
+      --text: #26211d;
+      --muted: #7d756d;
+      --accent: #c96a86;
+      --accent-soft: #f7e6eb;
+      --ink: #2f2a26;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Segoe UI", "Microsoft YaHei UI", "Yu Gothic UI", "Meiryo", "Noto Sans CJK JP", "PingFang SC", sans-serif;
+      font-size: 14px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      user-select: none;
+    }
+    header {
+      -webkit-app-region: drag;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 14px 18px 10px;
+    }
+    header h1 { font-size: 15px; font-weight: 600; margin: 0; letter-spacing: 0.02em; }
+    header .spacer { flex: 1; }
+    #close {
+      -webkit-app-region: no-drag;
+      width: 32px; height: 28px; border: 0; border-radius: 8px;
+      background: transparent; color: var(--muted); font-size: 17px; line-height: 1;
+      cursor: pointer;
+    }
+    #close:hover { background: #efe9e3; color: var(--text); }
+    main { padding: 0 18px 16px; display: flex; flex-direction: column; gap: 12px; flex: 1; min-height: 0; }
+    .intro { color: var(--muted); font-size: 12.5px; line-height: 1.7; margin: 0; }
+    .toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    button.action {
+      border: 1px solid var(--line); background: var(--card); color: var(--text);
+      border-radius: 10px; padding: 7px 12px; font-size: 13px; cursor: pointer;
+      font-family: inherit;
+    }
+    button.action:hover { background: #fbf9f7; border-color: #d9d1c8; }
+    button.action:disabled { opacity: .45; cursor: default; }
+    button.primary {
+      margin-left: auto; background: var(--ink); border-color: var(--ink); color: #fff;
+      border-radius: 10px; padding: 8px 16px; font-size: 13px; cursor: pointer; font-family: inherit;
+    }
+    button.primary:hover { background: #463f39; }
+    button.primary:disabled { opacity: .45; cursor: default; }
+    #roster {
+      flex: 0 0 auto; max-height: 46%;
+      overflow-y: auto;
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+      gap: 8px;
+      padding: 2px;
+    }
+    .idol {
+      display: flex; align-items: center; gap: 10px;
+      background: var(--card); border: 1px solid var(--line);
+      border-radius: 12px; padding: 10px 12px; cursor: pointer;
+      transition: border-color .12s, background .12s;
+    }
+    .idol:hover { border-color: #d9d1c8; }
+    .idol .tick {
+      width: 18px; height: 18px; border-radius: 6px; border: 1.5px solid #cfc7be;
+      display: flex; align-items: center; justify-content: center;
+      color: transparent; font-size: 12px; flex: 0 0 auto;
+    }
+    .idol.on { border-color: var(--accent); background: var(--accent-soft); }
+    .idol.on .tick { border-color: var(--accent); background: var(--accent); color: #fff; }
+    .idol .names { min-width: 0; }
+    .idol .name { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .idol .zh { color: var(--muted); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #log-wrap {
+      flex: 1; min-height: 120px; display: flex; flex-direction: column;
+      background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: hidden;
+    }
+    #status {
+      padding: 8px 12px; font-size: 12.5px; color: var(--muted);
+      border-bottom: 1px solid var(--line); display: flex; gap: 8px; align-items: center;
+    }
+    #status .dot { width: 7px; height: 7px; border-radius: 50%; background: #c9c1b8; }
+    #status.on .dot { background: var(--accent); }
+    #log {
+      margin: 0; padding: 10px 12px; overflow-y: auto; flex: 1;
+      font-family: "Cascadia Mono", "Consolas", monospace; font-size: 11.5px;
+      line-height: 1.6; color: #4a423b; white-space: pre-wrap; word-break: break-all;
+      user-select: text;
+    }
+    .hint { color: var(--muted); font-size: 11.5px; margin: 0; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>立绘下载</h1>
+    <div class="spacer"></div>
+    <button id="close" title="关闭">×</button>
+  </header>
+  <main>
+    <p class="intro">
+      从 ShinyColorsDB 下载立绘素材，全部角色约 2 GB，中途关掉也没关系，下次接着下。
+      素材版权不属于本软件，只供自己使用。
+    </p>
+    <div class="toolbar">
+      <button class="action" id="all">全选</button>
+      <button class="action" id="none">清空</button>
+      <span class="hint" id="count">已选 0 位</span>
+      <button class="primary" id="everyone">下载全部角色</button>
+      <button class="action" id="start">下载所选</button>
+    </div>
+    <div id="roster"></div>
+    <div id="log-wrap">
+      <div id="status"><span class="dot"></span><span id="status-text">准备就绪</span></div>
+      <pre id="log"></pre>
+    </div>
+  </main>
+  <script>
+    const state = { roster: [], selected: new Set(), busy: false }
+    const rosterEl = document.getElementById("roster")
+    const countEl = document.getElementById("count")
+    const logEl = document.getElementById("log")
+    const statusEl = document.getElementById("status")
+    const statusText = document.getElementById("status-text")
+    const startBtn = document.getElementById("start")
+    const everyoneBtn = document.getElementById("everyone")
+    const allBtn = document.getElementById("all")
+    const noneBtn = document.getElementById("none")
+
+    function render() {
+      rosterEl.innerHTML = ""
+      for (const entry of state.roster) {
+        const card = document.createElement("div")
+        card.className = "idol" + (state.selected.has(entry.id) ? " on" : "")
+        card.innerHTML = '<span class="tick">✓</span><span class="names"><div class="name"></div><div class="zh"></div></span>'
+        card.querySelector(".name").textContent = entry.name
+        card.querySelector(".zh").textContent = entry.name_zh && entry.name_zh !== entry.name ? entry.name_zh : ""
+        card.onclick = () => {
+          if (state.busy) return
+          if (state.selected.has(entry.id)) state.selected.delete(entry.id)
+          else state.selected.add(entry.id)
+          render()
+        }
+        rosterEl.appendChild(card)
+      }
+      countEl.textContent = "已选 " + state.selected.size + " 位"
+      const none = state.selected.size === 0
+      startBtn.disabled = state.busy || none
+      everyoneBtn.disabled = state.busy
+      allBtn.disabled = state.busy
+      noneBtn.disabled = state.busy
+    }
+
+    function append(line) {
+      logEl.textContent += line + "\n"
+      logEl.scrollTop = logEl.scrollHeight
+    }
+
+    function setBusy(busy, text) {
+      state.busy = busy
+      statusEl.classList.toggle("on", busy)
+      if (text) statusText.textContent = text
+      render()
+    }
+
+    async function run(payload, label) {
+      logEl.textContent = ""
+      setBusy(true, label)
+      const result = await window.stand.start(payload)
+      if (result && result.ok === false) {
+        setBusy(false, "没能完成：" + (result.error || "看下面的日志"))
+        return
+      }
+      setBusy(false, result && result.ok ? "完成" : "中断了，可以重新运行接着下")
+    }
+
+    document.getElementById("close").onclick = () => window.stand.close()
+    allBtn.onclick = () => {
+      state.roster.forEach((entry) => state.selected.add(entry.id))
+      render()
+    }
+    noneBtn.onclick = () => {
+      state.selected.clear()
+      render()
+    }
+    startBtn.onclick = () => run({ all: false, ids: [...state.selected] }, "正在下载所选角色……")
+    everyoneBtn.onclick = () => run({ all: true }, "正在下载全部角色……")
+    window.stand.onLog(append)
+
+    window.stand.roster().then((roster) => {
+      state.roster = roster
+      render()
+    }).catch((error) => {
+      statusText.textContent = "读取角色列表失败：" + error.message
+      append(String(error.message || error))
+    })
+  </script>
+</body>
+</html>

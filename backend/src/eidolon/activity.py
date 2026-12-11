@@ -1789,6 +1789,13 @@ class MeteredAffinityJudge:
             self._judge.judge(character, history, text, affinity, photo, days, tier),
         )
 
+    async def asks_to_hang_up(
+        self, character: Character, history: Sequence[Message], text: str
+    ) -> bool:
+        return await timed(
+            self._log, self._origin, self._judge.asks_to_hang_up(character, history, text),
+        )
+
 
 class MeteredEmbedder:
     """An embedder whose every request is recorded as a service call."""

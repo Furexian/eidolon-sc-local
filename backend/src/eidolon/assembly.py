@@ -36,6 +36,7 @@ import httpx
 from eidolon.activity import ActivityLog, metered_retrieval
 from eidolon.admission import Admissions
 from eidolon.affinity import Affinities
+from eidolon import call_scheduler
 from eidolon.bar import Bar
 from eidolon.bar_facts import BarFacts
 from eidolon.bar_lines import bar_lines_path, check_bar_lines, load_bar_lines
@@ -172,6 +173,8 @@ class Backend:
         )
         await self.config.start()
         self._reaching_out = asyncio.create_task(self.reach_outs.keep_reaching_out())
+        if call_scheduler.SCHEDULER is not None:
+            call_scheduler.SCHEDULER.start()
         self._sweeping = asyncio.create_task(self.bar.keep_sweeping())
         self._tidying = asyncio.create_task(keep_tidy(self.usage.forget_old, self.activity.forget_old))
         self._watching = asyncio.create_task(watch_the_loop(
@@ -193,6 +196,8 @@ class Backend:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        if call_scheduler.SCHEDULER is not None:
+            await call_scheduler.SCHEDULER.aclose()
         for close in reversed(self._closers):
             result = close()
             if result is not None:
@@ -242,6 +247,10 @@ def build(
     closers: list[Closer] = [database.close]
 
     store = Store(database)
+    # 自动来电的调度：只在本机跑，待接的来电由本地接口取走，接听仍走用户自己拨号那条路。
+    call_scheduler.SCHEDULER = call_scheduler.CallScheduler(
+        settings.database_path, characters, clock, None
+    )
     # Users' own DashScope keys hear with the deployer's model, or the default one where the
     # deployer chose Soniox.
     bailian_model = (

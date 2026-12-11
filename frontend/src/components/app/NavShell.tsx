@@ -3,6 +3,7 @@
 import { usePathname } from "next/navigation";
 import { useSyncExternalStore, type ReactNode } from "react";
 
+import { IncomingCall } from "@/components/app/IncomingCall";
 import { NavDock, NavRail } from "@/components/app/AppNav";
 import { CallBar } from "@/components/conversations/CallBar";
 import { LiveCallLayer } from "@/components/conversations/CallLayer";
@@ -65,6 +66,7 @@ export function NavShell({ children }: { children: ReactNode }) {
         </div>
       </div>
       {isNavShown && <NavDock isInert={isLayerOpen} />}
+      <IncomingCall />
     </div>
   );
 }

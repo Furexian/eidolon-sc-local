@@ -1,33 +1,64 @@
 "use strict"
 
-// 第一次运行时在桌面建一个快捷方式；建过就不再检查。
-// 标记文件放在 %APPDATA%\Eidolon-SC\.shortcut-done，删掉它就能再建一次。
+// 每次启动都看一眼桌面上的快捷方式：
+// 没有就建一个；有但指向别处（比如整个文件夹搬了家）就改回当前这个包。
+// 不再用「建过就不再检查」的标记文件。
 
 const fs = require("node:fs")
 const path = require("node:path")
-const { shell } = require("electron")
+const { app, shell } = require("electron")
+
+function desktopPath() {
+  try {
+    return app.getPath("desktop")
+  } catch {
+    return path.join(process.env.USERPROFILE || "", "Desktop")
+  }
+}
+
+function samePath(a, b) {
+  if (!a || !b) return false
+  return path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase()
+}
 
 function ensureShortcut(root) {
   try {
-    const markerDir = path.join(process.env.APPDATA || "", "Eidolon-SC")
-    const marker = path.join(markerDir, ".shortcut-done")
-    if (fs.existsSync(marker)) return
-
-    const desktop = path.join(process.env.USERPROFILE || "", "Desktop")
+    const desktop = desktopPath()
     const packageRoot = path.resolve(root, "..")
-    const launcher = path.join(packageRoot, "启动游戏.bat")
-    if (!fs.existsSync(desktop) || !fs.existsSync(launcher)) return
+    // 有静默启动的 vbs 就用它：双击不会弹命令窗口。
+    const launcher = [path.join(packageRoot, "启动游戏.vbs"), path.join(packageRoot, "启动游戏.bat")]
+      .find((candidate) => fs.existsSync(candidate))
+    if (!fs.existsSync(desktop) || !launcher) return
 
     const themeIcon = path.join(root, "app", "theme", "icon.ico")
     const icon = fs.existsSync(themeIcon) ? themeIcon : path.join(__dirname, "icon.ico")
     const lnk = path.join(desktop, "Eidolon-SC.lnk")
+    const wanted = {
+      target: launcher,
+      cwd: packageRoot,
+      icon,
+      iconIndex: 0,
+      description: "Eidolon-SC",
+    }
 
-    if (!shell.writeShortcutLink(lnk, "create", {
-      target: launcher, cwd: packageRoot, icon, iconIndex: 0, description: "Eidolon-SC",
-    })) return
-
-    fs.mkdirSync(markerDir, { recursive: true })
-    fs.writeFileSync(marker, new Date().toISOString(), "utf8")
+    let existing = null
+    try {
+      existing = shell.readShortcutLink(lnk)
+    } catch {
+      existing = null
+    }
+    if (!existing) {
+      shell.writeShortcutLink(lnk, "create", wanted)
+      return
+    }
+    // 搬家之后目标、工作目录、图标都会变；只要有一处对不上就改回来。
+    if (
+      !samePath(existing.target, wanted.target) ||
+      !samePath(existing.cwd, wanted.cwd) ||
+      !samePath(String(existing.icon || "").split(",")[0], icon)
+    ) {
+      shell.writeShortcutLink(lnk, "replace", wanted)
+    }
   } catch {
     /* 建不了就算了，不影响使用 */
   }

@@ -30,7 +30,9 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 SIZE = 160
@@ -59,6 +61,33 @@ def idol_of(stem: str) -> str:
 
 # ---------------------------------------------------------------- 裁头像
 
+def _readable_cascade() -> Path:
+    """OpenCV 在 Windows 上按 ANSI 打开文件，路径里带中文（比如用户名是「郭」）就打不开模型，
+    会静默退回「居中裁切」，头像一直是将就的水平。
+
+    临时目录也在中文用户名下面，短路径也不管用（8.3 名里照样是「郭」），
+    所以复制到 C:\\ProgramData\\Eidolon\\cache（纯 ASCII、Users 可写）再加载。"""
+    try:
+        str(CASCADE).encode("ascii")
+        return CASCADE
+    except UnicodeEncodeError:
+        pass
+    base = Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData")) / "Eidolon" / "cache"
+    target = base / CASCADE.name
+    try:
+        if not target.exists() or target.stat().st_size != CASCADE.stat().st_size:
+            base.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(CASCADE, target)
+        return target
+    except OSError:
+        fallback = Path(tempfile.gettempdir()) / CASCADE.name
+        try:
+            shutil.copyfile(CASCADE, fallback)
+        except OSError:
+            pass
+        return fallback
+
+
 def _detector():
     try:
         import cv2
@@ -66,7 +95,10 @@ def _detector():
         return None
     if not CASCADE.exists():
         return None
-    return cv2.CascadeClassifier(str(CASCADE))
+    detector = cv2.CascadeClassifier(str(_readable_cascade()))
+    if detector.empty():  # 模型没读进来：别拿着空分类器检测，直接算没装
+        return None
+    return detector
 
 
 def _detect(cv2, detector, im):

@@ -119,9 +119,9 @@ from eidolon.affinity import (
     Status,
     affinity_prompt,
     ends,
-    hurt,
     tier_prompt,
     warns,
+    weighed,
 )
 from eidolon.affinity_judge import ADULT_AGE, AffinityJudge
 from eidolon.characters import Character
@@ -143,8 +143,10 @@ from eidolon.photo_prompt import read_tag
 from eidolon.photo_recovery import recover_photo_tag
 from eidolon.producer import ProducerProfile, effective_timezone, local_date, producer_prompt
 from eidolon.reply_format import (
+    CALL_HINT,
     format_instructions,
     PhotoTagged,
+    ActionTags,
     ReplyParser,
     Segment,
     SegmentComplete,
@@ -191,6 +193,31 @@ LAST_ROUND_NOTE = (
 Without it the model, still wanting to look something up, writes out its own tool-call
 markup as the reply. Worded and verified against the real chat model; rewording it needs
 that verification again."""
+
+HANG_UP_WAIT_SECONDS = 5.0
+"""How long, once her reply is done, a turn of a call still waits for the judge model to
+say whether the producer asked her to hang up (`hangup_judge`); asked as the turn began, it
+has mostly answered by then. Not answered by then, the call stays up."""
+
+
+async def _asks_to_hang_up(
+    judge: AffinityJudge, character: Character, history: Sequence[Message], text: str
+) -> bool:
+    """What the judge model says of whether `text`, in a call, plainly asks her to hang up;
+    no if it cannot be asked."""
+    try:
+        return await judge.asks_to_hang_up(character, history, text)
+    except Exception:  # noqa: BLE001 - 判断不了就不替她挂，电话照旧
+        log.warning("could not ask the judge model whether to hang up", exc_info=True)
+        return False
+
+
+async def _answered(asked: "asyncio.Future[bool]", timeout: float) -> bool:
+    """What `asked` answers, waiting at most `timeout` seconds; no if it has not by then."""
+    try:
+        return await asyncio.wait_for(asyncio.shield(asked), timeout)
+    except (TimeoutError, asyncio.TimeoutError):
+        return False
 
 
 @dataclass(frozen=True)
@@ -732,6 +759,15 @@ class ConversationEngine:
         judging = affinity is not None and not affinity.cooling
         asking_photo = eligibility is not None
         judged_apart = None
+        # 通话里，制作人是不是明确要她挂电话：和这一轮别的事一起先问判断模型，
+        # 只在她说完了却没写 <hangup/> 时才看答案（见下面），不拖慢她开口。
+        hang_up_asked = (
+            asyncio.ensure_future(
+                _asks_to_hang_up(self._affinity_judge, character, history, text)
+            )
+            if in_call is not None and self._affinity_judge is not None
+            else None
+        )
         if (judging or asking_photo) and self._retrieval is None and self._affinity_judge:
             judged_apart = asyncio.ensure_future(_judged(
                 self._affinity_judge, character, history, text, judging, asking_photo, days,
@@ -767,14 +803,15 @@ class ConversationEngine:
             earlier = await self._store.typed_turns(conversation.id, FED_UP_TURNS)
             out_of_line_before = sum(t.out_of_line for t in earlier[-(FED_UP_TURNS - 1):])
             hurt_before = [t.hurt for t in earlier]
-        ending = ends(judged, cools, out_of_line_before, hurt_before)
+        intimate = affinity is not None and affinity.tier == "intimate"
+        ending = ends(judged, cools, out_of_line_before, hurt_before, intimate)
         way: Parting = "hangs_up" if in_call is not None else "parts"
         affinity_lines = (
             affinity_prompt(
                 affinity.tier,
                 judged,
                 way if ending or cools else None,
-                way if warns(judged, cools, out_of_line_before, hurt_before) else None,
+                way if warns(judged, cools, out_of_line_before, hurt_before, intimate) else None,
             )
             if affinity is not None
             else []
@@ -818,6 +855,7 @@ class ConversationEngine:
                 now_section,
                 *([about_photo] if about_photo else []),
                 *([wear_rule] if wear_rule else []),
+                *([CALL_HINT] if in_call is None and await self._may_call(character, conversation) else []),
             ],
             [p for p in (retrieved.memories_prompt, retrieved.prompt) if p],
             text, voiced_by,
@@ -827,6 +865,7 @@ class ConversationEngine:
         # many services) opens every turn's prompt alike, for the service to cache it.
         tools: list[Tool] = [RECALL_STORY_TOOL] if self._retrieval else []
         parser = ReplyParser()
+        actions = ActionTags()
         scene = grounded_scene
 
         async def begin_photo(tag: str) -> PhotoPending:
@@ -863,7 +902,7 @@ class ConversationEngine:
                             if cue is not None and grounded_scene is None and wardrobe and worn:
                                 scene = cue
                                 worn = await wardrobe.for_scene(worn, character, scene)
-                        for event in parser.feed(item):
+                        for event in parser.feed(actions.feed(item)):
                             if isinstance(event, PhotoTagged):
                                 if photo.id is None and photo_asked and photo_asked.keeps_tag:
                                     yield await begin_photo(event.tag)
@@ -872,6 +911,10 @@ class ConversationEngine:
                 finally:
                     if (close := getattr(stream, "aclose", None)) is not None:
                         await close()  # a stream left part-way lets go of its connection
+                leftover = actions.finish()
+                if leftover:
+                    for event in parser.feed(leftover):
+                        yield event
                 for event in parser.finish():
                     if not isinstance(event, PhotoTagged):  # never: a tag closes as it is fed
                         yield event
@@ -897,11 +940,23 @@ class ConversationEngine:
             pass
 
         if not parser.complete:
+            if hang_up_asked is not None:
+                hang_up_asked.cancel()
             raise EmptyReply("对话模型没有返回任何内容")
-        typed = (
-            None if in_call is not None
-            else Typed(hurt(judged), judged is not None and judged.out_of_line)
-        )
+        if actions.hangup and in_call is not None:
+            # 她自己写了 <hangup/>：这通电话由她结束，判断模型说了不算。
+            ending = "her_choice"
+        elif hang_up_asked is not None and ending is None and await _answered(
+            hang_up_asked, HANG_UP_WAIT_SECONDS
+        ):
+            # 模型嘴上答应挂、却忘了写 <hangup/>：判断模型认定制作人明确让她挂，
+            # 就替她挂上，免得电话一直挂着挂不掉。
+            ending = "her_choice"
+        if hang_up_asked is not None and not hang_up_asked.done():
+            hang_up_asked.cancel()
+        # 记下这一轮算进「之后结束对话」多少：亲密时的越界只扣好感，不算进去（`weighed`）。
+        weighed_hurt, weighed_out_of_line = weighed(judged, intimate)
+        typed = None if in_call is not None else Typed(weighed_hurt, weighed_out_of_line)
         ends_conversation = typed is not None and ending is not None
         # Once handed in, the turn is recorded whatever becomes of it, and what comes of that
         # is told all the same, should the turn be cancelled meanwhile, the user gone, say:
@@ -932,10 +987,10 @@ class ConversationEngine:
             )
         if in_call is not None:
             yield CallTurnRecorded(
-                judged is not None and judged.out_of_line,
+                weighed_out_of_line,
                 ending,
                 affinity and affinity.cooldown_until,
-                hurt(judged),
+                weighed_hurt,
             )
         if photo_asked and photo_asked.used_up_until is not None:
             yield PhotosUsedUp(photo_asked.used_up_until.isoformat())
@@ -943,6 +998,36 @@ class ConversationEngine:
             reply.without_cues(), affinity and affinity.shown(), ended and ended.shown(), rewarded,
             unwell and unwell.shown(),
         )
+        # 她说想打电话：只在打字聊天里，且这一轮没有结束对话。
+        if actions.call and typed is not None and not ends_conversation:
+            await self._invite_call(character, conversation)
+
+    async def _may_call(self, character: Character, conversation: Conversation) -> bool:
+        """她的「自主通话」是不是开着：开着才告诉她可以写 <call/>。"""
+        from eidolon import call_scheduler
+
+        scheduler = call_scheduler.SCHEDULER
+        if scheduler is None:
+            return False
+        try:
+            return await asyncio.to_thread(
+                scheduler.agent_allowed, character.id, conversation.user_id
+            )
+        except Exception:  # noqa: BLE001 - 读不到设置就当关着
+            log.warning("could not read call settings for %s", character.id, exc_info=True)
+            return False
+
+    async def _invite_call(self, character: Character, conversation: Conversation) -> None:
+        """她在这一轮里写了 <call/>：想让电话真的响起来就交给调度器，开关关着就什么都不做。"""
+        from eidolon import call_scheduler
+
+        scheduler = call_scheduler.SCHEDULER
+        if scheduler is None:
+            return
+        try:
+            scheduler.suggest(character.id, conversation.user_id)
+        except Exception:  # noqa: BLE001 - 打不出去也别毁掉这一轮
+            log.warning("could not invite a call from %s", character.id, exc_info=True)
 
     async def reach_out(self, conversation: Conversation, llm: ChatLLM) -> list[Segment]:
         """What she says first in `conversation`, the user not talking to her (GLOSSARY.md
@@ -991,7 +1076,7 @@ class ConversationEngine:
         try:
             async for item in stream:
                 if isinstance(item, str):
-                    parser.feed(item)  # a photo tag is dropped: she sends none
+                    parser.feed(actions.feed(item))  # photo and action tags are dropped: she sends none
         finally:
             if (close := getattr(stream, "aclose", None)) is not None:
                 await close()

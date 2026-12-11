@@ -3,6 +3,7 @@
 import { useEffect, useId, useState } from "react";
 
 import { SettingsSection } from "@/components/app/SettingsSection";
+import { CallAvailability } from "@/components/CallAvailability";
 import { useSettingsValues } from "@/components/settings/SettingsValues";
 import { Button } from "@/components/ui/button";
 import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
@@ -33,6 +34,7 @@ export function CallSettings() {
   const [micError, setMicError] = useState("");
   const id = useId();
   const { callChanged } = useSettingsValues();
+  const [tab, setTab] = useState<"device" | "her">("her");
 
   useEffect(() => {
     setPreferences(loadCallPreferences());
@@ -76,7 +78,30 @@ export function CallSettings() {
   }));
 
   return (
-    <SettingsSection>
+    <div className="flex flex-col gap-5">
+      <div className="flex gap-2">
+        {([
+          ["device", "音质与麦克风"],
+          ["her", "她的电话"],
+        ] as const).map(([value, label]) => (
+          <button
+            key={value}
+            type="button"
+            aria-pressed={tab === value}
+            className={
+              "rounded-lg border px-3.5 py-1.5 text-sm " +
+              (tab === value
+                ? "border-foreground bg-foreground font-medium text-background"
+                : "border-border text-muted-foreground hover:text-foreground")
+            }
+            onClick={() => setTab(value)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {tab === "device" && (
+      <SettingsSection>
       <FieldGroup>
         <Field>
           <FieldLabel htmlFor={`${id}-mic`}>{t.mic}</FieldLabel>
@@ -142,6 +167,9 @@ export function CallSettings() {
           />
         </Field>
       </FieldGroup>
-    </SettingsSection>
+      </SettingsSection>
+      )}
+      {tab === "her" && <CallAvailability />}
+    </div>
   );
 }

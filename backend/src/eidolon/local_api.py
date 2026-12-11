@@ -7,7 +7,7 @@ import os
 import re
 import sqlite3
 import tempfile
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
@@ -102,6 +102,27 @@ class KeysInput(BaseModel):
 class TestInput(BaseModel):
     service: str
     values: dict[str, str] = {}
+
+
+class CallSettingsInput(BaseModel):
+    scope: str = "character"
+    character_id: str = ""
+    values: dict = {}
+
+
+class CallResultInput(BaseModel):
+    result: str
+    """answered / declined / missed。"""
+
+
+class CharacterInput(BaseModel):
+    character_id: str
+
+
+class AppointmentInput(BaseModel):
+    character_id: str
+    at: str
+    """约好的时刻，ISO 8601；到点就打，不看时段。"""
 
 
 def read_keys() -> dict[str, str]:
@@ -445,5 +466,195 @@ def add_local_routes(app) -> None:
         except sqlite3.Error as e:
             raise HTTPException(400, f"导入失败：{e}") from None
         return {"ok": True, "saved": str(path)}
+
+    # ---------------------------------------------------------------- 自动来电与自主通话
+
+
+    def call_db():
+        from eidolon import call_settings as call_config
+
+        return call_config.connect()
+
+    def local_user(db) -> str:
+        row = db.execute("SELECT id FROM users ORDER BY rowid LIMIT 1").fetchone()
+        if row is None:
+            raise HTTPException(409, "还没有用户")
+        return row[0]
+
+    @router.get("/api/local/call-settings")
+    def read_call_settings(characters: str = "") -> dict:
+        """全局一份 + 每个角色一份；带 `characters=a,b` 时把这些角色的有效设置也一起给。"""
+        from eidolon import call_settings as call_config
+
+        db = call_db()
+        try:
+            user = local_user(db)
+            global_settings, stored = call_config.load(db, user)
+            wanted = [c for c in characters.split(",") if c]
+            result = {}
+            for cid in dict.fromkeys([*wanted, *stored]):
+                g, ch = call_config.settings_for(db, user, cid)
+                result[cid] = {
+                    "settings": ch.shown(),
+                    "effective": call_config.effective(g, ch),
+                    "stored": cid in stored,
+                }
+            return {
+                "global": global_settings.shown(),
+                "characters": result,
+                "defaults": {"windows": [dict(w) for w in call_config.DEFAULT_WINDOWS]},
+            }
+        finally:
+            db.close()
+
+    @router.put("/api/local/call-settings")
+    def write_call_settings(body: CallSettingsInput) -> dict:
+        from eidolon import call_settings as call_config
+
+        if body.scope not in (call_config.GLOBAL, call_config.CHARACTER):
+            raise HTTPException(400, "scope 只能是 global 或 character")
+        if body.scope == call_config.CHARACTER and not body.character_id:
+            raise HTTPException(400, "character_id 不能为空")
+        db = call_db()
+        try:
+            user = local_user(db)
+            try:
+                saved = call_config.save(
+                    db, user, body.scope, body.character_id, body.values
+                )
+            except call_config.BadWindow as e:
+                raise HTTPException(400, str(e)) from None
+            except ValueError as e:
+                raise HTTPException(400, str(e)) from None
+            return {"ok": True, "settings": saved.shown()}
+        finally:
+            db.close()
+
+    @router.post("/api/local/call-settings/test")
+    def test_call_pipeline() -> dict:
+        """只自检，不弹来电：表能写、能读回、时段算法正常。"""
+        from eidolon import call_settings as call_config
+
+        db = call_db()
+        try:
+            user = local_user(db)
+            probe = datetime.now(UTC)
+            call_config.record_attempt(db, user, "__test__", "auto", "selfcheck", probe)
+            rows = call_config.attempts_since(db, user, probe.replace(microsecond=0))
+            ok = any(r["character_id"] == "__test__" for r in rows)
+            db.execute("DELETE FROM call_attempts WHERE character_id='__test__'")
+            db.commit()
+            windows = call_config.normalize_windows(list(call_config.DEFAULT_WINDOWS))
+            span = call_config.window_minutes(windows[-1])
+            return {
+                "ok": ok and span >= call_config.MIN_WINDOW_MINUTES,
+                "message": "来电链路自检通过" if ok else "自检失败：记录写不进去",
+                "windows": len(windows),
+            }
+        finally:
+            db.close()
+
+    @router.get("/api/local/calls/pending")
+    def pending_calls() -> dict:
+        """她在等的那几通电话：前端轮询到这里，弹来电界面，接听仍走用户拨号那条路。"""
+        from eidolon import call_scheduler
+
+        scheduler = call_scheduler.SCHEDULER
+        if scheduler is None:
+            return {"invites": []}
+        return {"invites": [invite.shown() for invite in scheduler.pending()]}
+
+
+    @router.post("/api/local/calls/{character_id}/result")
+    async def call_result(character_id: str, body: CallResultInput, request: Request) -> dict:
+        from eidolon import call_scheduler
+        from eidolon import call_settings as call_config
+
+        if body.result not in ("answered", "declined", "missed", "busy"):
+            raise HTTPException(400, "result 只能是 answered / declined / missed / busy")
+        scheduler = call_scheduler.SCHEDULER
+        invite = scheduler.take(character_id) if scheduler is not None else None
+        recorded = "missed" if body.result == "busy" else body.result
+        db = call_db()
+        try:
+            user = local_user(db)
+            call_config.record_attempt(
+                db, user, character_id, invite.kind if invite else "auto", recorded
+            )
+            if invite is not None and invite.appointment_id is not None:
+                status = "kept" if body.result == "answered" else "missed"
+                call_config.close_appointment(db, invite.appointment_id, status)
+        finally:
+            db.close()
+        # 约定来电才谈得上守约和毁约：自动来电没接、忙线都不扣好感。
+        backend = getattr(request.app.state, "backend", None)
+        if backend is not None and invite is not None and invite.appointment_id is not None:
+            affinities = backend.affinities
+            step = (
+                affinities.appointment_kept
+                if body.result == "answered"
+                else affinities.appointment_missed
+            )
+            try:
+                await backend.database.write(step, user, character_id)
+            except Exception:  # noqa: BLE001 - 好感算不出来也别让通话结果失败
+                pass
+        # 没接和忙线各留一条括号旁白：她多久之前打来过、这是第几次。
+        if backend is not None and body.result in ("missed", "busy"):
+            at = invite.at if invite is not None else datetime.now(UTC).isoformat()
+            try:
+                conversation = await backend.store.current_conversation(user, character_id)
+                if conversation is not None:
+                    await backend.store.missed_call(conversation.id, at)
+            except Exception:  # noqa: BLE001 - 旁白写不进去也不影响结果
+                pass
+        return {"ok": True}
+
+    @router.post("/api/local/calls/appointments")
+    def create_appointment(body: AppointmentInput) -> dict:
+        """约她到点打来：约定优先于时段，也不占当天的次数。"""
+        from eidolon import call_settings as call_config
+
+        try:
+            at = datetime.fromisoformat(body.at)
+        except ValueError:
+            raise HTTPException(400, "时间格式不对，要 ISO 8601") from None
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=UTC)
+        db = call_db()
+        try:
+            user = local_user(db)
+            appointment = call_config.add_appointment(db, user, body.character_id, at)
+            return {"ok": True, "id": appointment}
+        finally:
+            db.close()
+
+    @router.get("/api/local/calls/appointments")
+    def list_appointments() -> dict:
+        from eidolon import call_settings as call_config
+
+        db = call_db()
+        try:
+            user = local_user(db)
+            rows = call_config.pending_appointments(db, user)
+            return {
+                "appointments": [
+                    {"id": row["id"], "character_id": row["character_id"], "at": row["at"]}
+                    for row in rows
+                ]
+            }
+        finally:
+            db.close()
+
+    @router.post("/api/local/calls/suggest")
+    def suggest_call(body: CharacterInput) -> dict:
+        """她自己想打（自主通话）：开关关着就不打。也给「测一下」用。"""
+        from eidolon import call_scheduler
+
+        scheduler = call_scheduler.SCHEDULER
+        if scheduler is None:
+            raise HTTPException(503, "调度器还没起来")
+        ok = scheduler.suggest(body.character_id)
+        return {"ok": ok}
 
     app.include_router(router)

@@ -13,12 +13,14 @@ export type Tier = (typeof TIERS)[number];
 export type AffinityStatus = { tier: Tier; cooldown_until: string | null };
 
 /** 一次变化：升还是降、变化后的档位、有没有跨档、是不是因此进了冷却，或者（只有送礼会）解除了冷却。不带原因和变化量。 */
-export type AffinityChange = { up: boolean; tier_changed: boolean; tier: Tier; cooldown: boolean; thawed: boolean };
+export type AffinityChange = { up: boolean; tier_changed: boolean; tier: Tier; cooldown: boolean; thawed: boolean; deeply_upset?: boolean };
 
 /** 胶囊上的那句话：进了或解除了冷却最先说，其次跨档写出新档名，同档只说开心或不高兴。 */
 export function cueText(change: AffinityChange, name: string): string {
   const t = copy.conversation.affinity.cues;
   const tier = copy.conversation.affinity.tiers[change.tier];
+  // 亲密及以上时的越界：她没说结束，这句话代替平常的「有点不高兴」。
+  if (change.deeply_upset) return t.veryUnhappy(name);
   if (change.cooldown) return t.cooldown(name);
   if (change.thawed) return t.thawed(name);
   if (change.tier_changed) return change.up ? t.closer(name, tier) : t.further(name, tier);

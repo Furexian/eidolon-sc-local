@@ -556,6 +556,7 @@ def create_app(backend: Backend, *, check_chat: Callable[[], Awaitable[None]] | 
                 "source_character_id": m.source_character_id,
                 "source_character_name": m.source_character_name,
                 "created_at": m.created_at,
+                "scope": m.scope,
                 "superseded": m.superseded_by is not None,
             }
             for m in await memory.entries(user_id)

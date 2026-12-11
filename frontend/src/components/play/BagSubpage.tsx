@@ -17,7 +17,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { copy } from "@/i18n";
-import type { GiftInfo } from "@/lib/gifts";
+import { sortHeld, type GiftInfo } from "@/lib/gifts";
 
 type Held = { gift_id: string; count: number };
 type Status = { id: string; tier: string; cooling: boolean };
@@ -65,10 +65,15 @@ export function BagSubpage() {
     return map;
   }, [state]);
 
-  const items = (state?.backpack ?? []).filter((held) => held.count > 0);
+  const items = sortHeld(
+    (state?.backpack ?? []).flatMap((held) => {
+      const gift = catalog.find((item) => item.id === held.gift_id);
+      return held.count > 0 && gift ? [{ gift, count: held.count }] : [];
+    }),
+    catalog,
+  );
   const total = items.reduce((n, held) => n + held.count, 0);
   const resetCards = state?.reset_cards ?? 0;
-  const nameOf = (id: string) => catalog.find((item) => item.id === id)?.name ?? id;
 
   const toggle = (id: string) => {
     setChosen((old) => {
@@ -215,20 +220,17 @@ export function BagSubpage() {
         <>
           <p className="text-meta text-muted-foreground">{t.total(total)}</p>
           <div className="grid grid-cols-3 gap-3 sm:grid-cols-4 lg:grid-cols-5">
-            {items.map((held) => {
-              const info = catalog.find((item) => item.id === held.gift_id);
-              return (
-                <div key={held.gift_id} className="flex flex-col gap-1">
-                  <div className="relative">
-                    <GiftTile gift={info} size="fill" />
-                    <span className="absolute right-1 bottom-1 rounded bg-background/80 px-1 text-meta text-foreground">
-                      ×{held.count}
-                    </span>
-                  </div>
-                  <span className="truncate text-meta text-muted-foreground">{nameOf(held.gift_id)}</span>
+            {items.map((held) => (
+              <div key={held.gift.id} className="flex flex-col gap-1">
+                <div className="relative">
+                  <GiftTile gift={held.gift} size="fill" />
+                  <span className="absolute right-1 bottom-1 rounded bg-background/80 px-1 text-meta text-foreground">
+                    ×{held.count}
+                  </span>
                 </div>
-              );
-            })}
+                <span className="truncate text-meta text-muted-foreground">{held.gift.name}</span>
+              </div>
+            ))}
           </div>
         </>
       )}

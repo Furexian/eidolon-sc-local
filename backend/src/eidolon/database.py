@@ -207,30 +207,33 @@ def delete_conversation_data(db: sqlite3.Connection, conversation_id: str, prese
 
 
 def clear_relationship_facts(db: sqlite3.Connection, user_id: str, character_id: str) -> None:
+    """「回到开始」：清掉好感、删掉她的私人记忆（聊天记录由调用方删）。
+
+    公众记忆留着，而且仍是她的第一手记忆：是她在聊天里听制作人说的，后来分享给了别人，
+    别人提起时才是转述。玩家界面之外没人知道「重置」这回事。
+    """
     scope = (user_id, character_id)
     present = tables(db)
     if "affinities" in present:
         db.execute("DELETE FROM affinities WHERE user_id=? AND character_id=?", scope)
     if "memories" not in present:
         return
-    owned = "SELECT id FROM memories WHERE user_id=? AND source_character_id=?"
+    columns = {row[1] for row in db.execute("PRAGMA table_info(memories)")}
+    if "scope" not in columns:
+        db.execute("ALTER TABLE memories ADD COLUMN scope TEXT NOT NULL DEFAULT 'public'")
+    if "first_hand" not in columns:
+        db.execute("ALTER TABLE memories ADD COLUMN first_hand INTEGER NOT NULL DEFAULT 1")
     if "memory_vectors" in present:
-        db.execute(f"DELETE FROM memory_vectors WHERE user_id=? AND memory_id IN ({owned})", (user_id, *scope))
-    # Bridge any surviving memories through the removed links to their surviving successor.
-    db.execute(f"""
-        WITH RECURSIVE successors(id, successor) AS (
-            SELECT id, superseded_by FROM memories WHERE user_id=? AND source_character_id!=?
-              AND superseded_by IN ({owned})
-            UNION
-            SELECT s.id, m.superseded_by FROM successors s JOIN memories m ON m.id=s.successor
-              WHERE m.user_id=? AND m.source_character_id=?
+        db.execute(
+            "DELETE FROM memory_vectors WHERE user_id=? AND memory_id IN"
+            " (SELECT id FROM memories WHERE user_id=? AND source_character_id=?"
+            "  AND scope='private')",
+            (user_id, *scope),
         )
-        UPDATE memories SET superseded_by=(
-            SELECT successor FROM successors WHERE id=memories.id
-              AND (successor IS NULL OR successor NOT IN ({owned})) LIMIT 1
-        ) WHERE id IN (SELECT id FROM successors)
-    """, scope * 4)
-    db.execute("DELETE FROM memories WHERE user_id=? AND source_character_id=?", scope)
+    db.execute(
+        "DELETE FROM memories WHERE user_id=? AND source_character_id=? AND scope='private'",
+        scope,
+    )
 
 
 def by_name(db: sqlite3.Connection) -> sqlite3.Cursor:

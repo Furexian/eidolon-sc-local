@@ -18,7 +18,6 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Spinner } from "@/components/ui/spinner";
@@ -32,7 +31,7 @@ import {
   type Memory,
 } from "@/lib/api";
 import { toFailure, type Failure } from "@/lib/failure";
-import { sourceCharacter, supersededMark } from "@/lib/memories";
+import { sourceCharacter } from "@/lib/memories";
 import { cn } from "@/lib/utils";
 import { TrashIcon } from "@/theme/icons";
 
@@ -83,6 +82,7 @@ export function MemoriesSettings() {
       await deleteMemory(id);
       forget(id);
       // 删掉的是取代别的记忆的那条时，被它取代的会恢复，重新取一次才看得到；取不到时照旧列着。
+      // 记忆只增不减，删掉一条不会放出别的，照旧列着。
       const refetch = ++refetches.current;
       listMemories().then((list) => refetch === refetches.current && setMemories(list), () => {});
     } catch (e) {
@@ -140,11 +140,10 @@ export function MemoriesSettings() {
           </Empty>
         ) : (
           <ul className="flex flex-col divide-y">
-            {memories.map((memory) => {
+            {memories.filter((memory) => memory.scope !== "private").map((memory) => {
               const source = sourceCharacter(memory, characters);
               const name = memory.source_character_name ?? t.goneCharacter;
               const created = new Date(memory.created_at);
-              const mark = supersededMark(memory);
               const busy = deleting.has(memory.id);
               return (
                 <li key={memory.id} className="flex items-start gap-3 py-4">
@@ -152,9 +151,8 @@ export function MemoriesSettings() {
                     <MarkedAvatar name={name} src={source?.avatar_url} size="sm" />
                   </div>
                   <div className="flex min-w-0 flex-1 flex-col gap-1">
-                    <p className={cn("text-body break-words", mark && "text-muted-foreground")}>{memory.text}</p>
+                    <p className="text-body break-words">{memory.text}</p>
                     <div className="flex flex-wrap items-center gap-2">
-                      {mark && <Badge variant="secondary">{mark}</Badge>}
                       <span className="text-subtitle text-muted-foreground">
                         {t.toldTo(name)} · {t.date(created.getFullYear(), created.getMonth() + 1, created.getDate())}
                       </span>

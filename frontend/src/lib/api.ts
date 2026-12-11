@@ -167,7 +167,7 @@ export async function getPhoto(id: string, signal?: AbortSignal): Promise<PhotoS
 /** The kinds of conversation event (GLOSSARY.md「对话事件」): she hung up on the user; the user
  * gave her a gift; she ended the conversation, which can then only be read (GLOSSARY.md「已结束的对话」);
  * she seems unwell, for the user alone. */
-export type EventKind = "hung_up" | "gift" | "ended" | "unwell";
+export type EventKind = "hung_up" | "gift" | "ended" | "unwell" | "missed_call";
 
 /** Something that happened in a conversation that is not a turn, recorded among its messages. */
 export type ConversationEvent = {
@@ -241,7 +241,9 @@ export type Memory = {
   source_character_id: string;
   source_character_name: string | null;
   created_at: string;
-  /** 已被后来的记忆取代：角色不会再想起，删掉取代它的那条就恢复（ADR-0014）。 */
+  /** public：可以分享给别人；private：只属于她自己，设置页不列。 */
+  scope: string;
+  /** 老字段：记忆只增不减之后一直是 false。 */
   superseded: boolean;
 };
 

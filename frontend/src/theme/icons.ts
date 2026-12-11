@@ -6,6 +6,7 @@ export {
   Mic as MicIcon,
   MicOff as MicOffIcon,
   Phone as PhoneIcon,
+  PhoneMissed as MissedCallIcon,
   PhoneOff as HangUpIcon,
   Shirt as OutfitIcon,
 } from "lucide-react";

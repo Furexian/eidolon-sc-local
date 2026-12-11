@@ -85,8 +85,19 @@ def her_birthday(character: Character) -> str:
     return f"你的生日是{character.birthday.month}月{character.birthday.day}日。"
 
 
+DEFAULT_IDENTITY = "正在和你说话的人默认是制作人，不必再确认他是谁。"
+"""What every prompt opens with: who the user is by default, so that she need not spend a
+turn working it out. The player is always the producer unless the play says otherwise."""
+
+
 def always_known(character: Character, world_prompt: str | None) -> list[str]:
     """What every prompt of hers opens with, the same for every user that day, for a service
-    to cache (ADR-0020): her character sheet, her birthday, then the world setting
-    (`World.prompt`), if any. The conversations and the bar each go on from it their own way."""
-    return [character.sheet, her_birthday(character), *([world_prompt] if world_prompt else [])]
+    to cache (ADR-0020): that the user is the producer by default, her character sheet, her
+    birthday, then the world setting (`World.prompt`), if any. The conversations and the bar
+    each go on from it their own way."""
+    return [
+        DEFAULT_IDENTITY,
+        character.sheet,
+        her_birthday(character),
+        *([world_prompt] if world_prompt else []),
+    ]

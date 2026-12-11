@@ -19,6 +19,7 @@ anywhere else, between segments or in the middle of her words, or after the firs
 out of the reply as if never written.
 """
 
+import re
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -29,7 +30,7 @@ Lang = Literal["ja", "zh"]
 
 _FORMAT = """\
 # 回复格式
-无论用户用中文还是日语说话，你都只用日语回答，并给每句日语附上中文字幕。
+无论制作人用中文还是日语说话，你都只用日语回答，并给每句日语附上中文字幕。
 把回复分成段，每段先写日语原文，紧接着写这段的中文字幕，格式如下：
 <ja>日语原文</ja><zh>中文字幕</zh>
 除了这些标签和标签里的内容，不要输出任何其他文字。
@@ -68,11 +69,25 @@ _DIRECTED_CUES = """\
 - 语气提示只写在 <ja> 里；<zh> 只翻译台词，不带语气提示。
 - 只用方括号加英文，和上面这几种成对标签；不要用圆括号、方头括号或别的标签，也不要用日语或中文写提示。"""
 
-FORMAT_INSTRUCTIONS = _FORMAT + _CUES
+CALL_HINT = """# 主动打电话
+聊到一半，如果你很想听听制作人的声音、或者有话想当面说，可以在回复的最前面写 <call/>，程序会替你把电话打过去。这是你自己的决定：只在真的想打的时候用，不要每次聊天都写。
+制作人明确让你打给他时（例如「给我打个电话」「你打过来吧」「打电话给我」），你就写 <call/>，说一句马上就打，不用推辞，也不用先问东问西。
+切记：电话不会自己响，只有你在这一句的最前面写了 <call/> 才会响；只回一句「我这就打给你」是打不出去的。"""
+"""只在打字聊天、且她的「自主通话」开着时放进这一轮的提示（`engine`）：开关关着还告诉她能打，
+她说了「我打给你」却什么也不会发生。不放进各轮共用、要缓存的那段格式说明。"""
+
+_HANGUP_HINT = """
+# 主动挂断电话
+通话时，如果聊完了、困了、要出门，你可以自己结束这通电话：在回复的最前面写 <hangup/>，再说一句收尾的话。程序会等你说完这句再挂断。
+制作人明确让你挂电话时（例如「挂了吧」「挂断」「先这样」「不聊了」「把电话压掉」），你必须照做：在最前面写 <hangup/>，再说一句收尾的话，不用找理由，也不用拖着。
+切记：电话不会自己挂，只有你在这一句的最前面写了 <hangup/> 才会挂断；只回一句「那我挂了」是挂不掉的，程序会以为你还想继续说。例如：<hangup/><ja>……それでは、失礼します。</ja><zh>……那么，失礼了。</zh>
+"""
+
+FORMAT_INSTRUCTIONS = _FORMAT + _CUES + _HANGUP_HINT
 """The reply format, for a turn whose reply is voiced, if at all, with a model that reads
 only the cues in square brackets, and short ones best."""
 
-DIRECTED_FORMAT_INSTRUCTIONS = _FORMAT + _DIRECTED_CUES
+DIRECTED_FORMAT_INSTRUCTIONS = _FORMAT + _DIRECTED_CUES + _HANGUP_HINT
 """The reply format, for a turn voiced with a model that reads paired tags too, and
 directions as long as a director's (`delivery_cues.TAG_READERS`)."""
 
@@ -301,3 +316,63 @@ def _partial_suffix(text: str, tags: tuple[str, ...]) -> int:
         if any(t.startswith(text[-size:]) for t in tags):
             return size
     return 0
+
+CALL_TAG = "<call/>"
+"""她在回复最前面写这个，表示想给制作人打电话（自主通话）。"""
+
+HANGUP_TAG = "<hangup/>"
+"""她在通话里写这个，表示自己想结束这通电话。"""
+
+# 模型偶尔会写成 <hangup/> 之外的样子：多了空格、少了斜杠、用了全角括号、大小写不同。
+# 这些都当成同一个动作，别因为她写歪了一点就整通电话挂不掉。
+_ACTION_PATTERNS = (
+    (re.compile(r"[<＜]\s*call\s*/?\s*[>＞]", re.IGNORECASE), "call"),
+    (re.compile(r"[<＜]\s*hang\s*-?\s*up\s*/?\s*[>＞]", re.IGNORECASE), "hangup"),
+)
+_ACTION_WORDS = ("call", "hangup")
+_MAX_PARTIAL_TAG = 16
+"""A tail longer than this after its opening bracket is not a tag still being written."""
+
+
+def _partial_tag(text: str) -> int:
+    """How long the end of `text` is that may be an action tag not yet finished — any way
+    `_ACTION_PATTERNS` reads one: a bracket, then, spaces, hyphens, slashes and case aside,
+    the start of 「call」 or 「hangup」; 0 if it cannot be."""
+    start = max(text.rfind("<"), text.rfind("＜"))
+    if start < 0:
+        return 0
+    tail = text[start:]
+    if len(tail) > _MAX_PARTIAL_TAG or ">" in tail or "＞" in tail:
+        return 0
+    letters = re.sub(r"[\s/\-]", "", tail[1:]).lower()
+    return len(tail) if any(word.startswith(letters) for word in _ACTION_WORDS) else 0
+
+
+class ActionTags:
+    """Strip her action tags out of the reply stream and remember them: the rest goes to
+    the parser as if they were never written. A tag split across chunks is held back."""
+
+    def __init__(self) -> None:
+        self._buffer = ""
+        self.call = False
+        self.hangup = False
+
+    def _take(self, text: str) -> str:
+        for pattern, attribute in _ACTION_PATTERNS:
+            if pattern.search(text):
+                setattr(self, attribute, True)
+                text = pattern.sub("", text)
+        return text
+
+    def feed(self, chunk: str) -> str:
+        self._buffer = self._take(self._buffer + chunk)
+        hold = _partial_tag(self._buffer)
+        if hold:
+            out, self._buffer = self._buffer[:-hold], self._buffer[-hold:]
+        else:
+            out, self._buffer = self._buffer, ""
+        return out
+
+    def finish(self) -> str:
+        rest, self._buffer = self._take(self._buffer), ""
+        return rest

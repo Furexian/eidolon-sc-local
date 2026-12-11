@@ -943,14 +943,29 @@ ipcMain.on('eidolon:character', (_event, characterId) => {
   }, 220)
 })
 
+/** 把当前的 .env 备份到用户目录：删包、覆盖解压、换电脑都不会把 Key 弄丢。 */
+function backupEnv() {
+  try {
+    const home = process.env.USERPROFILE || process.env.HOME || ''
+    if (!home || !fs.existsSync(envFile)) return
+    const dir = path.join(home, '.eidolon')
+    fs.mkdirSync(dir, { recursive: true })
+    fs.copyFileSync(envFile, path.join(dir, 'keys.env'))
+  } catch { /* 备份失败不影响启动 */ }
+}
+
 function watchEnv() {
   if (!fs.existsSync(envFile)) return
+  backupEnv()
   let timer = null
   try {
     fs.watch(path.dirname(envFile), (_event, name) => {
       if (name && name !== path.basename(envFile)) return
       clearTimeout(timer)
-      timer = setTimeout(restartBackend, 900)
+      timer = setTimeout(() => {
+        backupEnv()
+        restartBackend()
+      }, 900)
     })
   } catch { /* ignore */ }
 }
@@ -992,11 +1007,23 @@ function createWindow() {
     } catch { /* ignore */ }
     const bright = typeof style.bright === 'number' ? style.bright : 0
     const colors = style.auto ? (bright > 0.55 ? DARK_TEXT : LIGHT_TEXT) : style
+    // 只把真正裁好的头像交给启动画面：只下载了部分角色时，faces.js 里仍然列着全部条目，
+    // 照单全收就会出现空白圆圈。这里按 faces/ 目录里实际存在的 jpg 过一遍。
+    let faceFiles = null
+    try {
+      faceFiles = fs.readdirSync(path.join(__dirname, 'faces'))
+        .filter((name) => name.toLowerCase().endsWith('.jpg'))
+        .map((name) => name.slice(0, -4))
+    } catch { /* 没有 faces 目录：不传，启动画面自己决定 */ }
     const query = {
       title: colors.title,
       glow: colors.glow,
       shadow: colors.shadow,
       subtitle: colors.subtitle,
+    }
+    if (faceFiles) {
+      query.filtered = '1'
+      query.faces = faceFiles.join(',')
     }
     if (themeSplash) {
       query.splash = themeSplash

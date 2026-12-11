@@ -14,6 +14,23 @@ from eidolon.reply_format import Segment
 from eidolon.store import NewPhoto, add_turn
 
 
+def test_private_memories_are_hers_only():
+    from eidolon.memory import Memory, _visible
+
+    private = Memory(
+        1, "u", "mano", "真乃", "制作人怕黑", "2026-12-01T00:00:00+00:00", None, None,
+        "private", True,
+    )
+    public = Memory(
+        2, "u", "mano", "真乃", "制作人喜欢草莓", "2026-12-01T00:00:00+00:00", None, None,
+        "public", False,
+    )
+    assert _visible(private, "mano")
+    assert not _visible(private, "hiori")
+    assert _visible(public, "hiori")
+    assert _visible(public, "mano")
+
+
 @pytest.mark.asyncio
 async def test_reset_api_rolls_back_retries_and_isolates_user_and_character(tmp_path, monkeypatch):
     monkeypatch.setenv("EIDOLON_DEV_LOGIN", "1")
@@ -78,11 +95,15 @@ async def test_reset_api_rolls_back_retries_and_isolates_user_and_character(tmp_
             assert await store.get_conversation(neighbor.id) == neighbor
             assert await store.get_conversation(separate.id) == separate
             after = await db.read(snapshot)
-            for table in ("messages", "photos", "memory_vectors", "affinities"):
-                assert len(after[table]) == (4 if table == "messages" else 2)
-            assert after["gift_balances"] == after_card["gift_balances"]
+            # 「回到开始」只清好感、删私人记忆；公众记忆原样留着，仍然是她的第一手。
+            assert len(after["memory_vectors"]) == len(before["memory_vectors"])
+            assert len(after["affinities"]) == len(before["affinities"]) - 1
             assert await db.read(lambda c: c.execute("SELECT id,superseded_by FROM memories ORDER BY id").fetchall()
-                                 ) == [(3, 5), (4, None), (5, None)]
+                                 ) == [(1, 5), (2, None), (3, 1), (4, None), (5, None)]
+            first_hand = await db.read(lambda c: c.execute(
+                "SELECT id, first_hand FROM memories ORDER BY id").fetchall())
+            assert first_hand == [(1, 1), (2, 1), (3, 1), (4, 1), (5, 1)]
+            assert after["gift_balances"] == after_card["gift_balances"]
             added = await db.write(backend.memories._add, current, [NewMemory("late")], [],
                                    datetime.now(UTC), generation)
             assert added == []

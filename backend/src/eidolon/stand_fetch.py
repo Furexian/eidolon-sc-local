@@ -24,6 +24,7 @@ outfit the API lists without a place: the server keeps every outfit where the CD
 
 import logging
 import sys
+import time
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -57,16 +58,28 @@ class FetchReport:
     """Why ShinyColorsDB could not be asked for the rest, if it could not."""
 
 
-BAR_WIDTH = 24
-LINE_WIDTH = 110
+BAR_WIDTH = 28
+LINE_WIDTH = 116
+FILLED = "█"
+EMPTY = "░"
+
 _last_progress: str | None = None
+_unicode: bool = True
+_started_at: float | None = None
 
 
 def _redraw(text: str) -> None:
     """Draw a single line in place, so the progress bar does not scroll the console."""
-    global _last_progress
-    _last_progress = text[:LINE_WIDTH].ljust(LINE_WIDTH)
-    sys.stderr.write("\r" + _last_progress)
+    global _last_progress, _unicode
+    line = text[:LINE_WIDTH].ljust(LINE_WIDTH)
+    try:
+        sys.stderr.write("\r" + line)
+    except UnicodeEncodeError:
+        # 控制台不是 UTF-8（比如有人直接双击不加 chcp）：退回纯 ASCII，也别报错。
+        _unicode = False
+        line = line.replace(FILLED, "#").replace(EMPTY, "-")
+        sys.stderr.write("\r" + line)
+    _last_progress = line
     sys.stderr.flush()
 
 
@@ -91,11 +104,51 @@ class ProgressHandler(logging.StreamHandler):
             self.handleError(record)
 
 
+def _human_size(size: int) -> str:
+    if size >= 1_000_000_000:
+        return f"{size / 1_000_000_000:.2f} GB"
+    if size >= 1_000_000:
+        return f"{size / 1_000_000:.1f} MB"
+    return f"{size / 1_000:.0f} KB"
+
+
+def _human_duration(seconds: float) -> str:
+    if seconds < 1:
+        return "不到 1 秒"
+    seconds = int(seconds)
+    if seconds >= 3600:
+        return f"{seconds // 3600} 小时 {(seconds % 3600) // 60:02d} 分"
+    if seconds >= 60:
+        return f"{seconds // 60} 分 {seconds % 60:02d} 秒"
+    return f"{seconds} 秒"
+
+
 def _draw_progress(done: int, total: int, moved: int, label: str) -> None:
+    """一条按百分比走的进度条：完成多少、多快、还剩多久、现在下的是谁。"""
+    global _started_at
+    now = time.monotonic()
+    if _started_at is None:
+        _started_at = now
+
     ratio = done / total if total else 0.0
-    filled = int(BAR_WIDTH * ratio)
-    bar = "#" * filled + "-" * (BAR_WIDTH - filled)
-    _redraw(f"[{bar}] {done}/{total}  {ratio * 100:5.1f}%  {moved / 1_000_000:6.1f} MB  {label}")
+    percent = ratio * 100
+    filled = int(round(BAR_WIDTH * ratio))
+    bar = (FILLED * filled) + (EMPTY * (BAR_WIDTH - filled)) if _unicode else ("#" * filled) + ("-" * (BAR_WIDTH - filled))
+
+    elapsed = max(now - _started_at, 0.001)
+    speed = moved / elapsed
+    speed_text = ""
+    if elapsed >= 0.5:
+        speed_text = f"{speed / 1_000_000:.1f} MB/s" if speed >= 1_000_000 else f"{speed / 1_000:.0f} KB/s"
+
+    eta = ""
+    if 3 <= done < total:
+        eta = "  剩余 " + _human_duration(elapsed * (total - done) / done)
+
+    _redraw(
+        f"[{bar}] {percent:5.1f}%  {done}/{total} 套  {_human_size(moved)}  "
+        f"{speed_text}{eta}  {label}"
+    )
 
 
 async def fetch_stands(build: Path, characters: Iterable[Character], mirror: Mirror) -> FetchReport:
@@ -109,7 +162,8 @@ async def fetch_stands(build: Path, characters: Iterable[Character], mirror: Mir
     listed = [character for character in characters if character.idol_id is not None]
     try:
         for index, character in enumerate(listed, 1):
-            _redraw(f"正在读取衣装清单 {index}/{len(listed)} 位角色：{character.name}")
+            percent = index * 100 // max(len(listed), 1)
+            _redraw(f"正在读取衣装清单 {index}/{len(listed)} 位角色（{percent}%）：{character.name}")
             for dress in await mirror.dresses(character.idol_id):
                 for category in CATEGORIES:
                     if category not in dress.stands:

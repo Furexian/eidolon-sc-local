@@ -1685,6 +1685,22 @@ class LiveAffinityJudge:
         finally:
             lease.release()
 
+    async def asks_to_hang_up(
+        self, character: Character, history: Sequence[Message], text: str
+    ) -> bool:
+        """Whether, in a call, `text` plainly asks her to hang up (`hangup_judge`), asked of
+        the judge model in effect, recorded as a service call."""
+        lease = self._judge.lease()
+        try:
+            judge = MeteredAffinityJudge(
+                ModelAffinityJudge(lease.client, self._config.judge_thresholds_of(lease.settings)),
+                self._activity,
+                judge_origin(lease.settings),
+            )
+            return await judge.asks_to_hang_up(character, history, text)
+        finally:
+            lease.release()
+
 
 def _open(db: sqlite3.Connection) -> dict[str, _Row]:
     """The overrides kept, the table made if need be."""

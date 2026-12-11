@@ -11,7 +11,6 @@ import { DrawDialog, type Drawing } from "@/components/gifts/DrawDialog";
 import { GivenToast, type GivenNotice } from "@/components/gifts/GivenToast";
 import { GivePanel, type Giving } from "@/components/gifts/GivePanel";
 import { MyGifts } from "@/components/gifts/MyGifts";
-import { ResetCards } from "@/components/gifts/ResetCards";
 import { HerStrip } from "@/components/play/HerStrip";
 import { PlayClosed, PlayShell, PlaySubpageHeader } from "@/components/play/PlayShell";
 import { usePlayState } from "@/components/play/usePlayState";
@@ -32,7 +31,6 @@ import {
   getGiftState,
   giveGift,
   givenNote,
-  spendResetCard,
   type DrawResult,
   type GiftInfo,
   type GiftsFor,
@@ -55,7 +53,7 @@ const NOTICE_MS = 8000;
 
 /**
  * 礼物子页（`/play/gifts`，DESIGN.md「玩法页」）：玩法页「礼物」卡点进来的二级页面，页首返回键回玩法页，内容最宽 `max-w-3xl`、居中。
- * 上面是抽奖台，有重置卡时下面一条重置卡条，最后「我的礼物」；点一件（或单抽结果上的「送给谁…」）拉出送礼面板，
+ * 上面是抽奖台，最后「我的礼物」；点一件（或单抽结果上的「送给谁…」）拉出送礼面板，
  * 送出后面板收起、底部出提示，页面不跳走。好感度和礼物没开放时页首下面是「玩法暂时没有开放」，「玩法」照样留在导航里；
  * 抽奖、送礼或用重置卡时才知道没开放（收到「没开放」的 409）也切成这样。
  * 从对话页跳来（`pick`）时页首下面一条「给{角色名}挑一件礼物」：点哪件礼物，面板里都已选好她、排在第一个，
@@ -146,6 +144,8 @@ export function GiftsSubpage({ pick }: { pick: GiftsFor | null }) {
         note: givenNote(given, to.name, new Date(), timeZone),
       });
       refresh();
+      // 对话页要是还挂着，立刻重读：礼物记录和好感胶囊当场出现。
+      window.dispatchEvent(new Event("eidolon:refresh"));
       getGiftState().then(applyGiftState, () => {});
     } catch (e) {
       setGiveOpen(false);
@@ -157,17 +157,6 @@ export function GiftsSubpage({ pick }: { pick: GiftsFor | null }) {
     }
   }
 
-  /** 用一张重置卡；拉回了谁、还剩几张都从重新读的状态里来，抽奖台、重置卡条和送礼面板里的档位一起刷新。 */
-  async function spendCard() {
-    setFailure(null);
-    try {
-      await spendResetCard();
-    } catch (e) {
-      // 没开放切成未开放；没有卡了、确认框打开期间她们自己回到了信任，在页上方说，卡没有扣。
-      failed(e);
-    }
-    getGiftState().then(applyGiftState, (e) => setFailure(toFailure(e)));
-  }
 
   // 没开放时没有下次，抽奖台和「还没有礼物」也不显示。
   const nextDraw = state?.next_draw_at ? nextDrawText(state.next_draw_at, new Date(), timeZone) : "";
@@ -225,14 +214,6 @@ export function GiftsSubpage({ pick }: { pick: GiftsFor | null }) {
             isDrawing={drawing !== null}
             onDraw={draw}
           />
-          {state.reset_cards > 0 && (
-            <ResetCards
-              count={state.reset_cards}
-              resettable={state.resettable}
-              characters={arranged}
-              onUse={spendCard}
-            />
-          )}
           {state.backpack.length > 0 ? (
             <MyGifts backpack={state.backpack} catalog={catalog} onGive={(held) => startGiving(held.gift)} />
           ) : (

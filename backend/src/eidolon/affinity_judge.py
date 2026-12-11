@@ -36,6 +36,8 @@ from eidolon.affinity import (
     Judged,
 )
 from eidolon.characters import Character
+from eidolon.hangup_judge import QUESTIONS as HANG_UP_QUESTIONS
+from eidolon.hangup_judge import read_asked as read_hang_up
 from eidolon.judge import SAID, JudgeError, JudgeModel, JudgeThresholds, turn_state
 from eidolon.photo_judge import QUESTIONS as PHOTO_QUESTIONS
 from eidolon.photo_judge import read_asked
@@ -284,6 +286,13 @@ class AffinityJudge(Protocol):
         told). Raises JudgeError if the judge model cannot be asked."""
         ...
 
+    async def asks_to_hang_up(
+        self, character: Character, history: Sequence[Message], text: str
+    ) -> bool:
+        """Whether saying `text` in a call plainly asks her to hang up (`hangup_judge`); no
+        if that cannot be told. Raises JudgeError if the judge model cannot be asked."""
+        ...
+
 
 class ModelAffinityJudge:
     """The judge model, asked the three questions, the photo's, or both, in a request of
@@ -319,3 +328,15 @@ class ModelAffinityJudge:
             except JudgeError:
                 log.warning("the photo question's answer could not be read", exc_info=True)
         return judged, asked
+
+    async def asks_to_hang_up(
+        self, character: Character, history: Sequence[Message], text: str
+    ) -> bool:
+        answers = await self._judge_model.ask(
+            turn_state(character, history, text), HANG_UP_QUESTIONS
+        )
+        try:
+            return read_hang_up(answers)
+        except JudgeError:
+            log.warning("the hang-up question's answer could not be read", exc_info=True)
+            return False

@@ -1,7 +1,6 @@
-"""离线维护工具，只清理指定用户与角色的好感度和记忆。
+"""回到开始：清掉指定用户与角色的好感度，并让她忘掉关于制作人的记忆。
 
-数据库位置与后端一致：先看环境变量 EIDOLON_DATABASE_PATH，再看 app/.env 里的同名设置，
-都没有就是默认的 app/backend/data/eidolon.db（相对路径按后端的工作目录 app/backend 解析）。
+记忆本身不删——别的角色手里还留着，提起时仍然会说是她说的；共享记忆只能在设置里手动删。
 """
 
 import argparse
@@ -50,7 +49,8 @@ def main() -> int:
             if len(users) != 1:
                 parser.error("请用 --user 指定一个存在的用户")
             clear_relationship_facts(db, users[0], args.character_id)
-        print(f"已清理指定用户与 {args.character_id} 的好感度和记忆")
+        print(f"已回到开始：{args.character_id} 的好感清零，关于制作人的记忆已从她那里隐去；"
+              "别的角色仍然记得，提起时还会说是她说的。")
         return 0
     finally:
         db.close()

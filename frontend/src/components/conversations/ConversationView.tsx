@@ -62,7 +62,6 @@ import {
   EndedIcon,
   GiftIcon,
   MoreIcon,
-  NewConversationIcon,
   OutfitIcon,
   PastConversationsIcon,
   PhoneIcon,
@@ -186,13 +185,20 @@ export function ConversationView({
   // 送礼入口去的礼物子页：只带她，礼物一律记进当前对话（历史对话里点的也一样）。
   const gifts = giftsHref(character.id);
   // 在历史对话里开新对话：先回到当前对话。
-  const startNew = () => {
-    if (viewing) backToCurrent();
-    void live?.startNewConversation();
-  };
   const inCall = isLive(call);
   // 要在这次点击里同步调用：她的声音趁这一下唤醒 AudioContext。
   const dial = () => void live?.startCall();
+
+  // 她打来的：地址带 incoming=1 时自动拨一次，然后把参数抹掉，免得刷新又拨。
+  const arrivalHandled = useRef(false);
+  useEffect(() => {
+    if (arrivalHandled.current) return;
+    const incoming = new URLSearchParams(window.location.search).get("incoming");
+    if (incoming !== "1" || !live || !snapshot.canDial) return;
+    arrivalHandled.current = true;
+    window.history.replaceState(null, "", window.location.pathname);
+    void live.startCall();
+  }, [live, snapshot.canDial]);
 
   // 通话层展开时盖住整栏：底下的页首和对话不能再被 Tab 或屏幕阅读器摸到。快照里的 layer
   // 已经管着「画哪一通、收没收起」；通话条只在通话中、通话层收着时出现。
@@ -279,14 +285,6 @@ export function ConversationView({
         </DropdownMenuTrigger>
         <DropdownMenuContent container={subtree} align="end">
           {/* 菜单项里的图标默认 16px、跟着菜单文字的颜色，不用她的颜色 */}
-          <DropdownMenuItem disabled={!snapshot.canStartNew} onClick={startNew}>
-            <NewConversationIcon aria-hidden />
-            {t.newConversation}
-          </DropdownMenuItem>
-          <DropdownMenuItem onClick={() => setPickingPast(true)}>
-            <PastConversationsIcon aria-hidden />
-            {t.past.open}
-          </DropdownMenuItem>
           {outfits && (
             <DropdownMenuItem onClick={() => setPickingOutfit(true)}>
               <OutfitIcon aria-hidden />
@@ -353,7 +351,7 @@ export function ConversationView({
   const composer = viewing ? (
     <ReadOnlyCard viewing={viewing} inert={isCovered} onBackToCurrent={backToCurrent} />
   ) : ended ? (
-    // 已结束：结束卡代替输入框，右边「开个新对话」走更多菜单里的「新对话」，正在开时不可用。
+    // 已结束：结束卡代替输入框，右边「开个新对话」和「历史对话」；只有她结束了对话才出现，更多菜单里都没有这些。
     // 冷却中再写上解除时刻，「开个新对话」前面加「送她一件礼物」；一行放不下时按钮换到下一行、靠右。
     <ComposerCard
       inert={isCovered}
@@ -363,6 +361,10 @@ export function ConversationView({
       {until && giveHer}
       <Button size="lg" disabled={!snapshot.canStartNew} onClick={() => void live?.startNewConversation()}>
         {t.ended.newConversation}
+      </Button>
+      <Button size="lg" variant="outline" onClick={() => setPickingPast(true)}>
+        <PastConversationsIcon aria-hidden />
+        {t.past.open}
       </Button>
     </ComposerCard>
   ) : until ? (

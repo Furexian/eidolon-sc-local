@@ -185,6 +185,9 @@ export const zh = {
       ended: (name: string) => `${name}结束了对话`,
       /** 她经期里用户第一次来时记下的（只给用户看）：`since` 是 `unwellSince` 拼出的那几个字。 */
       unwell: (name: string, since: string) => `${name}好像从${since}起就不太舒服`,
+      /** 她打来过而你没接：`when` 是多久以前，`nth` 是第几次没接。 */
+      missed_call: (name: string, when: string, nth: number) =>
+        nth > 1 ? `${name}在${when}给你打过电话，这是第 ${nth} 次你没接` : `${name}在${when}给你打过电话`,
     },
     /** 她不太舒服从哪天起：早 0、1、2 天写词，再早写日期（两边留空格，「从 10月21日 起」）。 */
     unwellSince: {
@@ -287,6 +290,8 @@ export const zh = {
         further: (name: string, tier: string) => `${name}和你疏远了一些：${tier}`,
         happier: (name: string) => `${name}有点开心`,
         unhappier: (name: string) => `${name}有点不高兴`,
+        /** 亲密及以上时越界：她没说结束，但非常不开心。 */
+        veryUnhappy: (name: string) => `${name}感觉非常不开心`,
         /** 送礼让她解除了冷却。 */
         thawed: (name: string) => `${name}愿意和你说话了`,
       },
@@ -2335,20 +2340,19 @@ export const zh = {
     trophy: (draws: number) => `成就，抽奖 +${draws}`,
   },
   memories: {
-    intro: "角色们在对话中记下的、关于你的事。所有角色共用这些记忆，对一位角色说过的事，其他角色会以转述的口吻知道。删除后，角色不会再想起这件事。标为「已被取代」的记忆，已经被你后来说的话更新，角色不会再想起；删掉取代它的那条，它就恢复。",
+    intro: "这里是她愿意说给别人听的事。她自己的心事只留在她那里，不会列在这里。记住的事会一直留着，后来补上的也和旧的放在一起。删掉以后，她就再也不会想起这件事了。",
     loading: "正在读取…",
-    empty: "角色们还没有记下关于你的事。",
-    toldTo: (name: string) => `对${name}说的`,
+    empty: "她还没记住关于你的事。",
+    toldTo: (name: string) => `由${name}告诉大家的`,
     goneCharacter: "已不在的角色",
-    superseded: "已被取代",
     date: (year: number, month: number, day: number) => `${year}年${month}月${day}日`,
     remove: "删除",
     removeLabel: (text: string) => `删除记忆：${text}`,
-    removeTitle: "删除这条记忆？",
-    removeDescription: (text: string) => `「${text}」删除后，所有角色都不会再想起这件事，无法恢复。`,
+    removeTitle: "删掉这条记忆？",
+    removeDescription: (text: string) => `「${text}」删掉之后，她就再也不会想起这件事了，也没法恢复。`,
     clear: "清空全部记忆",
     clearTitle: "清空全部记忆？",
-    clearDescription: (count: number) => `确定清空全部 ${count} 条记忆吗？所有角色都会忘记这些事，无法恢复。`,
+    clearDescription: (count: number) => `要把 ${count} 条记忆都清掉吗？清掉之后，她们都不会再想起这些事，也没法恢复。`,
     clearConfirm: "确定清空",
   },
   privacy: {

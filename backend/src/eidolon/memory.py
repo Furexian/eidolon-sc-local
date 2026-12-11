@@ -15,11 +15,11 @@ the background so it never holds up the reply; the user's next turn begins by wa
 just said is remembered by the time they go on. A new conversation picks up where
 earlier ones left off only through the memories it finds.
 
-What a user says may update what they said before: writing it down, the background model
-is shown the memories nearest the turn and says which of them the new memory supersedes
-(ADR-0014). A superseded memory is neither found nor shown to the background model again,
-but stays listed until the user deletes it; deleting what superseded it brings it back,
-unless that was superseded in turn, by what superseded that.
+What a user says may add to what they said before: writing it down, the background model
+is shown the memories nearest the turn and told to add what is new. Memories only grow:
+a later memory never replaces an earlier one, and both stay found and shown, so the idols
+remember the producer in more and more detail. Anything marked superseded by older data
+is brought back as it is, and the user can still delete any memory one at a time.
 
 Users can list their memories and delete them one by one or all at once, never add or
 edit them. Listing and deleting wait briefly for what is being written down too;
@@ -90,7 +90,11 @@ CREATE TABLE IF NOT EXISTS memories (
     text TEXT NOT NULL,
     created_at TEXT NOT NULL,
     superseded_by INTEGER,
-    UNIQUE (user_id, text)
+    scope TEXT NOT NULL DEFAULT 'public',
+    first_hand INTEGER NOT NULL DEFAULT 1,
+    source_generation INTEGER NOT NULL DEFAULT 0,
+    rediscovered INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (user_id, text, source_character_id)
 );
 -- Deleting a conversation clears this from the memories written down in it.
 CREATE INDEX IF NOT EXISTS memories_by_conversation ON memories(conversation_id);
@@ -122,6 +126,15 @@ class Memory:
     """The memory that superseded it, None while it holds (ADR-0014)."""
     conversation_id: str | None = None
     """The conversation it was told in; None if that is not known or no longer there."""
+    scope: str = "public"
+    """public：她判断可以分享的，写下的那一刻等于告诉了所有人，回到开始也不删；
+    private：她自己的，只有她知道，回到开始连聊天记录一起清掉。"""
+    first_hand: bool = True
+    """她的第一手还在不在：回到开始之后，她说的那些公众记忆变成二手（听别人说）。"""
+    source_generation: int = 0
+    """这条出自她的第几次回到开始之前。只给系统记账，玩家界面和角色都不知道。"""
+    rediscovered: bool = False
+    """回到开始之后她又亲口经历了一次：旧记忆重新有了第一手，会多一点似曾相识。"""
 
 
 PackageKey = int | str
@@ -168,14 +181,7 @@ def add_carried(db: sqlite3.Connection, user_id: str, carried: Sequence[CarriedM
         assert cursor.lastrowid is not None
         ids[memory.key] = cursor.lastrowid
         new.append(memory)
-    db.executemany(
-        "UPDATE memories SET superseded_by = ? WHERE id = ?",
-        [
-            (ids[m.superseded_by], ids[m.key])
-            for m in new
-            if m.superseded_by is not None and ids[m.superseded_by] != ids[m.key]
-        ],
-    )
+    # 记忆只增不减：数据包里带来的取代关系不再使用，全部当作补充。
     return len(new)
 
 
@@ -232,10 +238,10 @@ class Memories:
         earlier turns are writing down is written (a while at most). The turn writes down
         with `llm`, held on to with `hold` (see `TurnLLMs.hold_background`) until written."""
         user_clearings = self._clearings.get(conversation.user_id, 0)
-        generation: str | None = ""
+        generation: tuple[str, int] = ("", 1)
         if self._services is not None:
             generation = await self._db.read(_turn_generation, conversation.id)
-        clearings = (user_clearings, generation)
+        clearings = (user_clearings, generation[0], generation[1])
         await self._settle(conversation.user_id)
         return MemoryTurn(self, conversation, timezone, clearings, llm, hold)
 
@@ -336,11 +342,16 @@ class Memories:
         if pending := self._pending.get(user_id):
             await asyncio.wait(set(pending), timeout=SETTLE_TIMEOUT)
 
-    async def _candidates(self, user_id: str, query_vector: Sequence[float]) -> list[Memory]:
+    async def _candidates(
+        self, user_id: str, query_vector: Sequence[float], character_id: str | None = None
+    ) -> list[Memory]:
         if (services := self._services) is None:
             return []
         try:
-            return await self._nearest(services.embedder, user_id, query_vector, CANDIDATES)
+            return await self._nearest(
+                services.embedder, user_id, query_vector, CANDIDATES,
+                viewer=character_id,
+            )
         except EmbeddingError:
             log.warning("embedding memories failed; replying without them", exc_info=True)
             return []
@@ -353,8 +364,17 @@ class Memories:
         candidates: Sequence[Memory],
     ) -> str | None:
         found = await self._relevant(query_text, candidates)
+        if not found:
+            return None
         character = self._characters[conversation.character_id]
-        return _memories_prompt(found, character, timezone, _FOUND) if found else None
+        generation, friend_id = await self._db.read(
+            _prompt_context, conversation.user_id, conversation.character_id
+        )
+        friend = self._characters.get(friend_id) if friend_id else None
+        return _memories_prompt(
+            found, character, timezone, _FOUND, generation, friend.name if friend else None
+        )
+
 
     async def _relevant(self, query_text: str, candidates: Sequence[Memory]) -> list[Memory]:
         """As many as `MAX_FOUND` of the `candidates` relevant to `query_text`, most relevant
@@ -388,7 +408,8 @@ class Memories:
             try:
                 query_vector = await services.embedder.embed_query(last_turn)
                 candidates = await self._nearest(
-                    services.embedder, user_id, query_vector, CANDIDATES, character_id
+                    services.embedder, user_id, query_vector, CANDIDATES, character_id,
+                    viewer=character_id,
                 )
             except EmbeddingError:
                 log.warning("embedding memories failed; reaching out with the latest only",
@@ -403,8 +424,13 @@ class Memories:
         ids = {m.id for m in found}
         recalled = [*found, *(m for m in reversed(latest) if m.id not in ids)]
         character = self._characters[character_id]
-        return (
-            _memories_prompt(recalled, character, timezone, _REACHING_OUT) if recalled else None
+        if not recalled:
+            return None
+        generation, friend_id = await self._db.read(_prompt_context, user_id, character_id)
+        friend = self._characters.get(friend_id) if friend_id else None
+        return _memories_prompt(
+            recalled, character, timezone, _REACHING_OUT, generation,
+            friend.name if friend else None,
         )
 
     async def _nearest(
@@ -414,15 +440,17 @@ class Memories:
         query_vector: Sequence[float],
         limit: int,
         character_id: str | None = None,
+        viewer: str | None = None,
     ) -> list[Memory]:
         """As many as `limit` of the user's holding memories nearest a query embedded with
         `embedder`, nearest first, only those told to the character `character_id` if given.
-        Raises EmbeddingError, embedding those not embedded yet."""
+        `viewer` is who is asking: 私密记忆对别人不可见。Raises EmbeddingError, embedding
+        those not embedded yet."""
         memories, stored = await self._db.read(
             self._kept_with_vectors, user_id, embedder.model
         )
         vectors = await self._vectors(embedder, user_id, memories, stored)
-        holding = _holding(memories, character_id)
+        holding = [m for m in _holding(memories, character_id) if _visible(m, viewer)]
         found = await asyncio.to_thread(
             nearest, [vectors[m.id] for m in holding], query_vector, limit
         )
@@ -434,6 +462,7 @@ class Memories:
         user_id: str,
         query_text: str,
         query_vector: Sequence[float] | None,
+        character_id: str | None = None,
     ) -> list[Memory]:
         """The memories the background model is shown: the user's holding memories nearest
         `query_text`, embedded unless it already was (`query_vector`), or while that cannot
@@ -441,17 +470,20 @@ class Memories:
         try:
             if query_vector is None:
                 query_vector = await embedder.embed_query(query_text)
-            return await self._nearest(embedder, user_id, query_vector, SHOWN_MEMORIES)
+            return await self._nearest(
+                embedder, user_id, query_vector, SHOWN_MEMORIES, viewer=character_id
+            )
         except EmbeddingError:
             log.warning("embedding the turn failed; the background model is shown the latest"
                         " memories", exc_info=True)
-            return _holding(await self.kept(user_id))[-SHOWN_MEMORIES:]
+            holding = [m for m in _holding(await self.kept(user_id)) if _visible(m, character_id)]
+            return holding[-SHOWN_MEMORIES:]
 
     def _write_down(
         self,
         conversation: Conversation,
         timezone: str,
-        clearings: tuple[int, str | None],
+        clearings: tuple[int, str | None, int],
         llm: ChatLLM,
         hold: Callable[[], Callable[[], None]] | None,
         history: Sequence[Message],
@@ -490,7 +522,7 @@ class Memories:
         services: _Services,
         llm: ChatLLM,
         conversation: Conversation,
-        clearings: tuple[int, str | None],
+        clearings: tuple[int, str | None, int],
         history: Sequence[Message],
         text: str,
         reply: Message,
@@ -501,7 +533,8 @@ class Memories:
         try:
             character = self._characters[conversation.character_id]
             shown = await self._shown(
-                services.embedder, user_id, memory_query(history, text), query_vector
+                services.embedder, user_id, memory_query(history, text), query_vector,
+                conversation.character_id,
             )
             prompt = _extraction_prompt(character, history, text, reply, shown, now)
             answer = "".join([
@@ -517,7 +550,9 @@ class Memories:
                 return
             if self._clearings.get(user_id, 0) != clearings[0]:
                 return  # cleared since the turn began
-            added = await self._db.write(self._add, conversation, written, shown, now, clearings[1])
+            added = await self._db.write(
+            self._add, conversation, written, shown, now, clearings[1], clearings[2]
+        )
         except Exception:
             log.warning("writing memories failed in conversation %s", conversation.id,
                         exc_info=True)
@@ -540,7 +575,9 @@ class Memories:
         """What `kept` reads, read through `db`: for a data package too."""
         rows = db.execute(
             "SELECT id, user_id, source_character_id, text, created_at, superseded_by,"
-            " conversation_id FROM memories WHERE user_id = ? ORDER BY id",
+            " conversation_id, COALESCE(scope, 'public'), COALESCE(first_hand, 1),"
+            " COALESCE(source_generation, 0), COALESCE(rediscovered, 0)"
+            " FROM memories WHERE user_id = ? ORDER BY id",
             (user_id,),
         ).fetchall()
         return [self._memory(*row) for row in rows]
@@ -555,11 +592,14 @@ class Memories:
     def _memory(
         self, id: int, user_id: str, source_character_id: str, text: str, created_at: str,
         superseded_by: int | None = None, conversation_id: str | None = None,
+        scope: str = "public", first_hand: int | bool = 1,
+        source_generation: int = 0, rediscovered: int | bool = 0,
     ) -> Memory:
         source = self._characters.get(source_character_id)
         return Memory(
             id, user_id, source_character_id, source.name if source else None, text,
-            created_at, superseded_by, conversation_id,
+            created_at, superseded_by, conversation_id, scope, bool(first_hand),
+            int(source_generation), bool(rediscovered),
         )
 
     def _add(
@@ -570,6 +610,7 @@ class Memories:
         shown: Sequence[Memory],
         now: datetime,
         generation: str | None,
+        generation_index: int = 0,
     ) -> list[Memory]:
         """Remember what the user told the conversation's character just `now`, each new
         memory superseding those it names among the memories the background model was
@@ -577,50 +618,43 @@ class Memories:
         has is left out, or if superseded, holds again and supersedes what it names."""
         added = []
         user_id = conversation.user_id
-        current = db.execute("SELECT generation FROM relationship_resets WHERE user_id=? AND character_id=?",
-                             (user_id, conversation.character_id)).fetchone()
+        current = db.execute(
+            "SELECT generation FROM relationship_resets WHERE user_id=? AND character_id=?",
+            (user_id, conversation.character_id),
+        ).fetchone()
         if generation != (current[0] if current else ""):
             return added
         created_at = now.astimezone(UTC).isoformat()
         for memory in written:
             kept = db.execute(
                 "SELECT id, superseded_by IS NOT NULL FROM memories"
-                " WHERE user_id = ? AND text = ?",
-                (user_id, memory.text),
+                " WHERE user_id = ? AND text = ? AND source_character_id = ?",
+                (user_id, memory.text, conversation.character_id),
             ).fetchone()
             if kept is None:
                 # Its conversation may have been deleted since the turn (GLOSSARY.md
                 # 「历史对话」): the memory is kept all the same, saying where no longer.
                 cursor = db.execute(
                     "INSERT INTO memories"
-                    " (user_id, source_character_id, conversation_id, text, created_at)"
-                    " VALUES (?, ?, (SELECT id FROM conversations WHERE id = ?), ?, ?)",
+                    " (user_id, source_character_id, conversation_id, text, created_at,"
+                    "  scope, first_hand, source_generation, rediscovered)"
+                    " VALUES (?, ?, (SELECT id FROM conversations WHERE id = ?), ?, ?, ?, 1, ?, 0)",
                     (user_id, conversation.character_id, conversation.id, memory.text,
-                     created_at),
+                     created_at, memory.scope, generation_index),
                 )
                 assert cursor.lastrowid is not None
                 id = cursor.lastrowid
                 added.append(self._memory(
-                    id, user_id, conversation.character_id, memory.text, created_at
+                    id, user_id, conversation.character_id, memory.text, created_at,
+                    scope=memory.scope, first_hand=True, source_generation=generation_index,
                 ))
             else:
                 id, superseded = kept
                 if not superseded:
-                    continue  # already remembered
+                    continue  # already remembered by her
                 db.execute(
                     "UPDATE memories SET superseded_by = NULL WHERE id = ?", (id,)
                 )
-            # Only what still holds: a memory deleted or superseded since it was shown
-            # is left as it is.
-            db.executemany(
-                "UPDATE memories SET superseded_by = ?"
-                " WHERE id = ? AND user_id = ? AND superseded_by IS NULL",
-                [
-                    (id, shown[n - 1].id, user_id)
-                    for n in memory.supersedes
-                    if 1 <= n <= len(shown) and shown[n - 1].id != id
-                ],
-            )
         return added
 
     async def _vectors(
@@ -650,10 +684,70 @@ class Memories:
         return stored
 
 
-def _turn_generation(db: sqlite3.Connection, conversation_id: str) -> str | None:
-    row = db.execute("SELECT COALESCE(r.generation,'') FROM conversations c LEFT JOIN relationship_resets r"
-                     " USING(user_id,character_id) WHERE c.id=?", (conversation_id,)).fetchone()
-    return row[0] if row else None
+def _turn_generation(db: sqlite3.Connection, conversation_id: str) -> tuple[str, int]:
+    """The token telling a reset from before from after, and the generation she was in when
+    the turn began: what she writes down belongs to that one, not to a generation begun
+    while it was being written down."""
+    row = db.execute(
+        "SELECT COALESCE(r.generation,''), COALESCE(r.generation_index, 0)"
+        " FROM conversations c LEFT JOIN relationship_resets r USING(user_id,character_id)"
+        " WHERE c.id=?",
+        (conversation_id,),
+    ).fetchone()
+    if row is None:
+        return "", 1
+    return row[0], max(int(row[1]), 1)
+
+
+def _prompt_context(
+    db: sqlite3.Connection, user_id: str, character_id: str
+) -> tuple[int, str | None]:
+    """Hers now: the generation she is in, and the idol she is closest to, who an earlier
+    generation of her comes back through. The first generation is 1 even where nothing was
+    counted yet."""
+    row = db.execute(
+        "SELECT COALESCE(generation_index, 0) FROM relationship_resets"
+        " WHERE user_id = ? AND character_id = ?",
+        (user_id, character_id),
+    ).fetchone()
+    generation = max(int(row[0]) if row else 0, 1)
+    try:
+        close = db.execute(
+            "SELECT character_id FROM affinities WHERE user_id = ? AND character_id != ?"
+            " ORDER BY value DESC, updated_at DESC LIMIT 1",
+            (user_id, character_id),
+        ).fetchone()
+    except sqlite3.OperationalError:  # affinity off: no table
+        close = None
+    return generation, (close[0] if close else None)
+
+
+_REBUILT = """\
+CREATE TABLE memories_rebuilt (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL REFERENCES users(id),
+    source_character_id TEXT NOT NULL,
+    conversation_id TEXT REFERENCES conversations(id),
+    text TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    superseded_by INTEGER,
+    scope TEXT NOT NULL DEFAULT 'public',
+    first_hand INTEGER NOT NULL DEFAULT 1,
+    source_generation INTEGER NOT NULL DEFAULT 0,
+    rediscovered INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (user_id, text, source_character_id)
+);
+INSERT INTO memories_rebuilt
+ (id, user_id, source_character_id, conversation_id, text, created_at, superseded_by,
+  scope, first_hand, source_generation, rediscovered)
+ SELECT id, user_id, source_character_id, conversation_id, text, created_at, superseded_by,
+  COALESCE(scope, 'public'), COALESCE(first_hand, 1), COALESCE(source_generation, 0),
+  COALESCE(rediscovered, 0)
+ FROM memories;
+DROP TABLE memories;
+ALTER TABLE memories_rebuilt RENAME TO memories;
+CREATE INDEX IF NOT EXISTS memories_by_conversation ON memories(conversation_id);
+"""
 
 
 def _open(db: sqlite3.Connection) -> None:
@@ -661,6 +755,29 @@ def _open(db: sqlite3.Connection) -> None:
     columns = {row[1] for row in db.execute("PRAGMA table_info(memories)")}
     if "superseded_by" not in columns:  # kept from before superseding: all hold
         db.execute("ALTER TABLE memories ADD COLUMN superseded_by INTEGER")
+    if "scope" not in columns:
+        db.execute("ALTER TABLE memories ADD COLUMN scope TEXT NOT NULL DEFAULT 'public'")
+    if "first_hand" not in columns:
+        db.execute("ALTER TABLE memories ADD COLUMN first_hand INTEGER NOT NULL DEFAULT 1")
+    if "source_generation" not in columns:
+        db.execute("ALTER TABLE memories ADD COLUMN source_generation INTEGER NOT NULL DEFAULT 0")
+    if "rediscovered" not in columns:
+        db.execute("ALTER TABLE memories ADD COLUMN rediscovered INTEGER NOT NULL DEFAULT 0")
+    # 公众记忆一直是她的记忆：回到开始不再把第一手降级成听说。
+    db.execute("UPDATE memories SET first_hand = 1 WHERE first_hand = 0")
+    # 记忆只增不减：以前被新记忆取代的，全部放回来，一起参与检索和提示。
+    db.execute("UPDATE memories SET superseded_by = NULL WHERE superseded_by IS NOT NULL")
+    if "forgotten_by" in columns:
+        # 上一版用它整条隐藏，现在是「降级为听说」：把当时的隐藏记录还原成二手。
+        db.execute("UPDATE memories SET first_hand = 0"
+                   " WHERE COALESCE(forgotten_by, '') != ''")
+    table = db.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='memories'"
+    ).fetchone()
+    if table is not None and "UNIQUE (user_id, text, source_character_id)" not in (table[0] or ""):
+        # 以前同一句话只留一份，先记的人占了位置；现在按来源角色各留一份。
+        # 放在最后重建：上面的旧列（forgotten_by）只有旧表里才有。
+        db.executescript(_REBUILT)
 
 
 def _delete(db: sqlite3.Connection, user_id: str, memory_id: int) -> bool:
@@ -753,7 +870,7 @@ class MemoryTurn:
         memories: Memories,
         conversation: Conversation,
         timezone: str,
-        clearings: tuple[int, str | None],
+        clearings: tuple[int, str | None, int],
         llm: ChatLLM,
         hold: Callable[[], Callable[[], None]] | None = None,
     ) -> None:
@@ -768,7 +885,9 @@ class MemoryTurn:
         """As many as `CANDIDATES` of the user's holding memories nearest the turn's query
         (see `memory_query`) embedded with the memories' embedder, nearest first, for
         `find`; none if memory is off or the memories not embedded yet cannot be."""
-        return await self._memories._candidates(self._conversation.user_id, query_vector)
+        return await self._memories._candidates(
+            self._conversation.user_id, query_vector, self._conversation.character_id
+        )
 
     async def find(self, query: str, candidates: Sequence[Memory]) -> str | None:
         """The prompt section carrying those of the `candidates` relevant to `query`, the
@@ -794,7 +913,7 @@ class MemoryTurn:
 
 
 _INSTRUCTIONS = """\
-你负责替《偶像大师 闪耀色彩》283 事务所的偶像们（还有事务员）记住关于制作人的事。制作人就是正在和她们对话的用户。
+你负责替《偶像大师 闪耀色彩》283 事务所的偶像们（还有事务员）记住关于制作人的事。制作人就是正在和她们对话的那个人。
 读下面的对话，从制作人最新的一句话里找出值得长期记住的、关于制作人本人的信息。
 
 只记过后仍有意义的事。
@@ -808,15 +927,17 @@ _INSTRUCTIONS = """\
 
 「已经记住的事」按编号列出了和这轮对话最相关的记忆，写之前先对照：
 - 和已经记住的一样的，不要再写。
-- 更新或修正了已经记住的事（例如搬了家、换了工作），写一条单独看也完整的新记忆，写清从什么变成了什么，\
-例如「制作人从大阪搬到了东京」，并在 supersedes 里写上被它取代的记忆的编号，可以写多个。
-- 补充了已经记住的事的细节（例如说出了猫的名字），写一条把细节合进去的完整记忆，取代原来那条。
-- 一件事只变了一部分的，新记忆要把仍然成立的部分也写进去，例如原来记着养了一只猫和一只狗、\
-现在狗去世了，就写「制作人的狗去世了，现在还养着那只猫」，取代原来那条。
-- 两件事可以同时成立的（例如喜欢喝咖啡，最近也开始喝茶），新的照常写，不取代旧的。
+- 更新或修正了已经记住的事（例如搬了家、换了工作），写一条单独看也完整的新记忆，写清从什么变成了什么，例如「制作人从大阪搬到了东京」；旧的那条留着，两件都是她记得的事。
+- 补充了已经记住的事的细节（例如说出了猫的名字），就写一条只记这个细节的新记忆，旧的那条留着，两条一起看更完整。
+- 一件事只变了一部分的，写一条说清变了什么，例如「制作人的狗去世了」；仍然成立的部分旧记忆里还有，不用重写。
+- 两件事可以同时成立的（例如喜欢喝咖啡，最近也开始喝茶），新的照常写。
+- 记忆只增不减：不要用新记忆取代旧记忆，也不要把两条合成一条。
 
-只输出 JSON，格式为 {"memories": [{"text": "……", "supersedes": [编号]}]}，不取代任何记忆时 \
-supersedes 写 []；没有值得记住的就输出 {"memories": []}。"""
+每条记忆还要判断 scope：
+- public：你觉得这件事重要，也愿意让别的偶像知道——写下的那一刻，等于你告诉了所有人。
+- private：你觉得这件事重要，但只想留在自己心里，不愿让别人知道；你会格外在意它，之后可能自己提起。
+
+只输出 JSON，格式为 {"memories": [{"text": "……", "scope": "public"}]}；没有值得记住的就输出 {"memories": []}。"""
 
 
 def _extraction_prompt(
@@ -876,6 +997,8 @@ class NewMemory:
     supersedes: tuple[int, ...] = ()
     """The numbers it was shown the memories this one supersedes under, counting from 1;
     any it was not shown are left for `Memories._add` to ignore."""
+    scope: str = "public"
+    """public：可以分享给别人（写下的那一刻等于告诉了所有人）；private：只属于她自己的。"""
 
 
 def parse_memories(answer: str) -> list[NewMemory] | None:
@@ -891,27 +1014,39 @@ def parse_memories(answer: str) -> list[NewMemory] | None:
         return None
     written: dict[str, NewMemory] = {}
     for memory in memories:
+        scope = "public"
         if isinstance(memory, dict):
             text, supersedes = memory.get("text"), memory.get("supersedes")
+            if memory.get("scope") == "private":
+                scope = "private"
         else:
             text, supersedes = memory, None
         if not isinstance(text, str) or not (text := text.strip()[:MAX_MEMORY_LENGTH]):
             continue
         numbers = supersedes if isinstance(supersedes, list) else []
         written.setdefault(text, NewMemory(
-            text, tuple(dict.fromkeys(n for n in numbers if type(n) is int))
+            text, tuple(dict.fromkeys(n for n in numbers if type(n) is int)), scope
         ))
     return list(written.values())[:MAX_NEW_MEMORIES]
 
 
 _FOUND = (
-    "下面是制作人以前说过的、和这句话可能有关的事，按相关程度排列，和话题无关的可以忽略。"
-    "像平时记得这些事一样自然地提起，不要逐条复述。"
+    "下面是你记得的、可能和这句话有关的事，按相关程度排列，和话题无关的可以忽略。"
+    "每一条后面写着是谁说的、该怎么提起，用得上的自然地提起来就好，不必一条条说。"
 )
 _REACHING_OUT = (
-    "下面是制作人以前对你说过的事：先是和你们上次聊的可能有关的，再是制作人这两周的近况。"
-    "挑一两件自然地提起，不要逐条复述。"
+    "下面是你记得的、可能和这次搭话有关的事，还有制作人这两周的近况；"
+    "每一条后面写着是谁说的、该怎么提起，挑一两件自然地提起来就好。"
 )
+
+
+def _visible(memory: Memory, character_id: str | None) -> bool:
+    """私密记忆只有她自己看得到；公众记忆所有角色都看得到（听源头说）。"""
+    if character_id is None:
+        return True
+    if memory.scope == "private":
+        return memory.source_character_id == character_id
+    return True
 
 
 def _holding(memories: Sequence[Memory], character_id: str | None = None) -> list[Memory]:
@@ -923,20 +1058,35 @@ def _holding(memories: Sequence[Memory], character_id: str | None = None) -> lis
 
 
 def _memories_prompt(
-    memories: Sequence[Memory], character: Character, timezone: str, opening: str
+    memories: Sequence[Memory], character: Character, timezone: str, opening: str,
+    generation: int = 1, friend_name: str | None = None,
 ) -> str:
-    """The prompt section carrying `memories`, after its heading and `opening`, which says
-    what they are."""
+    """The prompt section carrying `memories`, after its heading and `opening`: what she was
+    told herself, what an earlier generation of her shared (and so does not remember
+    telling), and what another idol shared, told as hers to pass on. `generation` is hers
+    now; `friend_name` is the idol an earlier generation of her comes back through."""
     lines = ["# 关于制作人的记忆", opening]
     for memory in memories:
         when = _date(datetime.fromisoformat(memory.created_at).astimezone(ZoneInfo(timezone)))
-        if memory.source_character_id == character.id:
+        mine = memory.source_character_id == character.id
+        if memory.scope == "private":
+            lines.append(f"- {memory.text}（{when}，制作人对你说的，只有你们两个人知道）")
+        elif mine and max(memory.source_generation, 1) >= generation:
             lines.append(f"- {memory.text}（{when}，制作人对你说的）")
+        elif mine:
+            friend = friend_name or ANOTHER_IDOL
+            lines.append(
+                f"- {memory.text}（{when}，这件事你知道，是你说给大家听的；"
+                f"{friend}和你聊起时以为你早就知道，你问过之后她才说这件事是你告诉大家的，"
+                f"可你翻遍记忆也找不到自己说过这句话。提起时会疑惑、追问，按你的性格也可能害怕或不安；"
+                f"别把它说成是{friend}告诉你的）"
+            )
         else:
             name = memory.source_character_name or ANOTHER_IDOL
             lines.append(
-                f"- {memory.text}（{when}，制作人对{name}说的，你是听{name}说的：提起时要用转述的口吻，"
-                f"例如「听{name}说……」，不要说成是制作人亲口告诉你的）"
+                f"- {memory.text}（{when}，制作人对{name}说的，{name}后来和大家分享了这件事，所有偶像都知道："
+                f"提起来时用「听{name}说……」这样的口吻，别说是制作人亲口告诉你的；"
+                f"要是{name}本人也在场，你会理所当然地以为她也知道，也会纳闷她现在怎么像是不记得了）"
             )
     return "\n".join(lines)
 
