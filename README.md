@@ -37,18 +37,6 @@
   <sub>对话列表：29 位角色，可搜中文译名、假名、罗马字和组合名</sub>
 </p>
 
-<p align="center">
-  <img src="docs/images/app-customize.png" alt="自定义页面：八个背景位" width="100%">
-  <br>
-  <sub>自定义：软件图标、封面、侧边栏、聊天、人物列表、玩法栏、设置列表、设置，八个背景位各管一摊</sub>
-</p>
-
-<p align="center">
-  <img src="docs/images/app-about.png" alt="关于页：仓库、致谢、免责声明" width="100%">
-  <br>
-  <sub>关于：本地版仓库、原作者出处、致谢与反馈说明，最下面可以赞助作者</sub>
-</p>
-
 ## ✨ 特性
 
 **和她说话**
