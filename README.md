@@ -203,7 +203,7 @@ Eidolon-SC-local/
 
 - [咲凌_Arisa](https://space.bilibili.com/85829166)：原项目 Eidolon-SC 的开源与分享，没有它就没有这个本地版
 - [贫铀ftc92](https://github.com/duftc92)：一路的陪伴与反复纠错
-- Zhang：来自 GPT 的支援
+- Zhang： gpt纠错
 - [LAPLACE Eidolon](https://github.com/laplace-live/eidolon)：架构参考
 - [ShinyColorsDB](https://github.com/ShinyColorsDB)：立绘素材
 - [SCTranslationData](https://github.com/ShinyGroup/SCTranslationData)：剧情文本
