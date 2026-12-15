@@ -17,6 +17,8 @@ type Card = {
   title: string;
   /** 这个功能缺了会怎样。 */
   missing: string;
+  /** 这一栏用哪家服务、API Key 去哪拿。 */
+  hint: string;
   /** 提交时写进 .env 的内容（key 由输入框提供）。 */
   env: (key: string) => Record<string, string>;
 };
@@ -25,7 +27,8 @@ const CARD_LIST: Card[] = [
   {
     service: "chat",
     title: "对话模型",
-    missing: "必需。没有它就没法聊天。",
+    hint: "使用 DeepSeek 的接口（默认 https://api.deepseek.com/v1，模型 deepseek-chat）。换其他服务商请在 runtime\\.env 里修改 CHAT_LLM_BASE_URL 和 CHAT_LLM_MODEL。",
+    missing: "必需。缺少时无法进行文字对话。",
     env: (key) => ({
       CHAT_LLM_API_KEY: key,
       CHAT_LLM_BASE_URL: "https://api.deepseek.com/v1",
@@ -35,31 +38,36 @@ const CARD_LIST: Card[] = [
   {
     service: "tts",
     title: "语音合成",
-    missing: "没有它，通话只有字幕，没有声音。",
+    hint: "使用 Fish Audio 的接口。",
+    missing: "缺少时，通话只能显示字幕，没有语音。",
     env: (key) => ({ FISH_AUDIO_API_KEY: key, FISH_AUDIO_MODEL: "s2.1-pro-free" }),
   },
   {
     service: "stt",
     title: "语音识别",
-    missing: "没有它，只能用键盘打字。",
+    hint: "使用阿里云百炼的接口。",
+    missing: "缺少时，通话中只能使用键盘输入。",
     env: (key) => ({ DASHSCOPE_API_KEY: key, STT_PROVIDER: "bailian" }),
   },
   {
     service: "embedding",
     title: "记忆",
-    missing: "没有它，她记不住聊过的事。",
+    hint: "使用硅基流动（SiliconFlow）的接口，用于向量化与记忆检索。",
+    missing: "缺少时，她无法记住你们聊过的内容。",
     env: (key) => ({ SILICONFLOW_API_KEY: key }),
   },
   {
     service: "judge",
     title: "好感度判断",
-    missing: "没有它，就没有好感度、挂断和结束对话。",
+    hint: "这一栏写入当前判断服务的 API Key：默认判断服务是 Jev（经 OpenRouter）；.env 里设了 JUDGE_PROVIDER=cloudflare 时写入 Cloudflare 的 Token（还需 CLOUDFLARE_ACCOUNT_ID）；设为 bailian 时写入百炼的 Key（还需 BAILIAN_JUDGE_WORKSPACE_ID）。",
+    missing: "缺少时，好感度、主动挂断与结束对话的判断将会停用。",
     env: (key) => ({ BAILIAN_JUDGE_API_KEY: key, JUDGE_PROVIDER: "bailian" }),
   },
   {
     service: "image",
     title: "生图",
-    missing: "没有它，她就不能给你发照片。",
+    hint: "使用 NovelAI 官方接口。使用第三方中转时，请在 runtime\\.env 里设置 NOVELAI_BASE_URL、NOVELAI_API_FORMAT 和 NOVELAI_MODEL。",
+    missing: "缺少时，她无法发送照片。",
     env: (key) => ({ NOVELAI_API_KEY: key }),
   },
 ];
@@ -156,7 +164,7 @@ export function ApiSettings() {
         showNote(card.service, "保存失败：" + (detail || `服务返回 ${res.status}`), false);
         return;
       }
-      showNote(card.service, "已保存，正在重启后端……", true);
+      showNote(card.service, "已保存，后端正在重启……", true);
       for (let i = 0; i < 40; i++) {
         await new Promise((r) => setTimeout(r, 700));
         try {
@@ -171,7 +179,7 @@ export function ApiSettings() {
     } catch {
       showNote(
         card.service,
-        verb === "save" ? "保存失败，请检查软件目录的写入权限。" : "测试请求失败。",
+        verb === "save" ? "保存失败，请检查软件目录的写入权限。" : "测试请求失败，请检查网络连接。",
         false,
       );
     } finally {
@@ -185,12 +193,12 @@ export function ApiSettings() {
         <h2 className="text-subtitle text-foreground">免责声明</h2>
         <div className="flex flex-col gap-2 text-meta leading-relaxed text-muted-foreground">
           <p>
-            本页所列接口仅表明可配合本软件使用，不构成推荐、背书或任何形式之保证。相关服务的可用性、计费方式、
-            服务条款及数据处理政策，均由服务提供方自行订定并得随时变更，使用者应自行查阅并审慎判断。
+            本页列出的接口仅用于说明本软件可与哪些服务配合使用，不代表推荐、认可或任何形式的保证。
+            各服务的可用性、计费方式、服务条款及数据处理政策均由服务提供方决定，并可能随时调整，请在使用前自行查阅并判断。
           </p>
           <p>
-            因密钥保管不当、费用超支、服务中断、内容合规或其他不可归责于作者之事由所生之损失，作者不承担任何责任。
-            使用上述服务所产生之一切费用，概由使用者自行承担。
+            因密钥保管不当、费用超支、服务中断、内容不合规，或其他不可归因于作者的原因造成的损失，作者不承担责任。
+            使用上述服务产生的全部费用由使用者自行承担。
           </p>
         </div>
       </section>
@@ -198,9 +206,10 @@ export function ApiSettings() {
       <section className="flex flex-col gap-2 rounded-xl border border-border p-4">
         <h2 className="text-subtitle text-foreground">填写说明</h2>
         <ul className="flex list-disc flex-col gap-1 pl-5 text-body text-muted-foreground">
-          <li>每一项只需填入该服务的 API Key，配套参数由程序按默认值补齐。</li>
-          <li>密钥保存在本机 .env 文件，保存后后端自动重启读取，无需手动修改文件。</li>
-          <li>密钥不会发送给作者，只用于你自己选择的服务。</li>
+          <li>每项只需填写对应服务的 API Key，其他参数由程序按默认值补全。</li>
+          <li>密钥保存在本机 .env 文件中；保存后后端会自动重启并读取，无需手动修改。</li>
+          <li>密钥不会发送给作者，只会用于你选择的服务。</li>
+          <li>密钥会以明文同时备份到 %USERPROFILE%\.eidolon\keys.env；删除软件目录不会删除该备份，不需要时请手动删除这两个文件。</li>
         </ul>
         {envPath && <p className="text-meta text-muted-foreground">文件位置：{envPath}</p>}
       </section>
@@ -236,6 +245,7 @@ export function ApiSettings() {
                 {index + 1}. {card.title}
               </h2>
               <p className="text-meta text-muted-foreground">{card.missing}</p>
+              <p className="text-meta text-muted-foreground">{card.hint}</p>
               <label className="relative flex flex-col gap-1">
                 {notes[card.service] && (
                   <span

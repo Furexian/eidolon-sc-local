@@ -67,22 +67,33 @@ def judge_provider(keys: dict[str, str] | None = None) -> str:
 def keys_for_page() -> dict[str, str]:
     """给设置页看的值：「好感度判断」一栏显示当前判断服务真正在用的 Key。"""
     keys = read_keys()
-    if judge_provider(keys) == "jev":
+    provider = judge_provider(keys)
+    if provider == "jev":
         keys[JUDGE_CARD_KEY] = keys.get("JEV_API_KEY", "")
+    elif provider == "cloudflare":
+        keys[JUDGE_CARD_KEY] = keys.get("CLOUDFLARE_API_TOKEN", "")
     return keys
 
 
 def from_page(values: dict[str, str]) -> dict[str, str]:
     """把设置页提交的值换成要写进 .env 的值。
 
-    - 「好感度判断」一栏总会带上 JUDGE_PROVIDER=bailian：现在用的是 Jev 时，不改服务商，
-      把 Key 写给 JEV_API_KEY，免得填了 Jev 的 Key 反而把判断模型切坏。
+    - 「好感度判断」一栏总会带上 JUDGE_PROVIDER=bailian（前端是编译好的产物，这一栏固定写
+      百炼的变量名）。现在用的是 Jev 或 Cloudflare 时，不改服务商，把 Key 写给当前服务
+      真正读的变量（JEV_API_KEY / CLOUDFLARE_API_TOKEN），免得换一个判断服务。
+    - 现在用的就是百炼时，按百炼写入（Workspace ID 仍由 .env 里已有的值提供）。
     """
     out = {k: (v or "").strip() for k, v in values.items()}
-    if out.get("JUDGE_PROVIDER") == "bailian" and judge_provider() == "jev":
-        out.pop("JUDGE_PROVIDER")
-        if JUDGE_CARD_KEY in out:
-            out["JEV_API_KEY"] = out.pop(JUDGE_CARD_KEY)
+    if out.get("JUDGE_PROVIDER") == "bailian":
+        provider = judge_provider()
+        if provider == "jev":
+            out.pop("JUDGE_PROVIDER")
+            if JUDGE_CARD_KEY in out:
+                out["JEV_API_KEY"] = out.pop(JUDGE_CARD_KEY)
+        elif provider == "cloudflare":
+            out.pop("JUDGE_PROVIDER")
+            if JUDGE_CARD_KEY in out:
+                out["CLOUDFLARE_API_TOKEN"] = out.pop(JUDGE_CARD_KEY)
     return out
 
 LINE = re.compile(r"^\s*([A-Z0-9_]+)\s*=\s*(.*)$")
@@ -352,7 +363,9 @@ async def _probe(service: str, values: dict[str, str]) -> tuple[bool | None, str
                 url = base.rstrip("/") + "/models"
             else:
                 # NovelAI 没有不花点数的生图测试；账户接口会先验 Key：Key 不对一定是 401。
-                url = "https://api.novelai.net/user/subscription"
+                # 这个接口在生图用的主机上（image.novelai.net）；旧的 api.novelai.net 已停用，会返回 400。
+                base = _value(values, "NOVELAI_BASE_URL", "https://image.novelai.net")
+                url = base.rstrip("/") + "/user/subscription"
             try:
                 res = await client.get(url, headers={"Authorization": f"Bearer {key}"})
             except Exception as e:  # noqa: BLE001

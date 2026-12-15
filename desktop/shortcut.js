@@ -41,6 +41,13 @@ function ensureShortcut(root) {
       description: "Eidolon-SC",
     }
 
+    // 只认本包的启动器：目标文件名得是 启动游戏.vbs / local-launcher.bat / 启动游戏.bat。
+    // 指向别的程序（比如另一个 Eidolon-SC 版本的快捷方式）时不动它。
+    const ours = (target) => {
+      const base = String(target || "").split(/[\\/]/).pop().toLowerCase()
+      return base === "启动游戏.vbs" || base === "local-launcher.bat" || base === "启动游戏.bat"
+    }
+
     let existing = null
     try {
       existing = shell.readShortcutLink(lnk)
@@ -51,6 +58,7 @@ function ensureShortcut(root) {
       shell.writeShortcutLink(lnk, "create", wanted)
       return
     }
+    if (!ours(existing.target)) return
     // 搬家之后目标、工作目录、图标都会变；只要有一处对不上就改回来。
     if (
       !samePath(existing.target, wanted.target) ||

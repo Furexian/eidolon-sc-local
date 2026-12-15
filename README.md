@@ -14,6 +14,7 @@
 [![React](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black)](frontend/package.json)
 [![Electron](https://img.shields.io/badge/Electron-33-47848F?style=flat-square&logo=electron&logoColor=white)](desktop/package.json)
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/License-AGPL--3.0--or--later-A42E2B?style=flat-square&logo=gnu&logoColor=white)](LICENSE)
+[![Download](https://img.shields.io/badge/Download-1.01-26211d?style=flat-square&logo=github&logoColor=white)](https://github.com/Furexian/eidolon-sc-local/releases/download/v1.01/Eidolon-SC-local-1.01-win64.zip)
 
 [预览](#-预览) · [特性](#-特性) · [下载](#-下载) · [快速开始](#-快速开始) · [配置](#-配置自己的-ai-服务) · [项目结构](#-项目结构) · [更新日志](#-更新日志)
 
@@ -80,12 +81,14 @@
 
 ## 📦 下载
 
-到 [Releases](../../releases) 下载 **1.00**：
+[**点击下载 1.01 运行包**](https://github.com/Furexian/eidolon-sc-local/releases/download/v1.01/Eidolon-SC-local-1.01-win64.zip)（约 750 MB）
 
-- `Eidolon-SC-local-1.00-win64.zip`：运行包，解压到任意目录（支持中文路径），双击 `启动游戏.vbs`。
-- `Eidolon-SC-source-1.00.zip`：源码，需要自行安装依赖后构建。
+也可到 [Releases](../../releases) 查看全部版本：
 
-运行包解压后约 2.1 GB（不含立绘），里面已经有 Python 3.11、Node 22、Electron 33 和后端全部依赖。
+- `Eidolon-SC-local-1.01-win64.zip`：运行包，解压到任意目录（支持中文路径），双击 `启动游戏.vbs`。
+- `Eidolon-SC-source-1.01.zip`：源码，需要自行安装依赖后构建。
+
+运行包解压后约 2.08 GB（不含立绘），内含 Python 3.11、Node 22、Electron 33 及后端依赖。
 
 首次启动约 20 到 40 秒，之后快一些。关闭窗口时后台服务会一起退出。
 
@@ -97,7 +100,7 @@
 
 二、双击 `启动游戏.vbs`，等窗口出来。全程不会弹命令窗口。
 
-三、进入后点击左边齿轮 →「设置」→「API 接入」，填三项：Base URL、Model、API Key，保存。
+三、点击左边齿轮 →「设置」→「API 接入」，在「对话模型」一栏填入自己的 API Key 并保存（其余服务按需填写）。
 
 四、保存后软件会自动重启后端；如果没恢复，关掉窗口再双击一次 `启动游戏.vbs`。
 
@@ -132,24 +135,28 @@ npx electron .
 
 ## 🔧 配置自己的 AI 服务
 
-只填对话模型就能文字聊天，其余按需补：
+最少填写「对话模型」即可进行文字对话，其余服务按需补充：
 
-| 功能 | 需要的配置 |
+| 功能 | 服务与密钥 |
 |---|---|
-| 文字对话 | CHAT_LLM_BASE_URL、CHAT_LLM_API_KEY、CHAT_LLM_MODEL |
-| 语音通话 | FISH_AUDIO_API_KEY 加语音识别密钥 |
-| 剧情库与记忆 | 向量化服务密钥加判断模型密钥 |
-| 照片 | 判断模型密钥加生图密钥 |
+| 文字对话 | DeepSeek（默认 `https://api.deepseek.com/v1`，`deepseek-chat`）；换服务商需改 `.env` 的 `CHAT_LLM_*` |
+| 语音合成 | Fish Audio |
+| 语音识别 | 阿里云百炼 |
+| 记忆 | 硅基流动（SiliconFlow） |
+| 好感度判断 | 默认 Jev（经 OpenRouter）；Cloudflare 或百炼需在 `.env` 中设置 `JUDGE_PROVIDER` 及相关变量 |
+| 照片 | NovelAI 官方；第三方中转需设置 `NOVELAI_BASE_URL`、`NOVELAI_API_FORMAT`、`NOVELAI_MODEL` |
 
-配置写在根目录的 `.env`，也可以在软件里改，保存后自动重启后端。
+运行包的配置写在 `runtime\.env`，源码构建写在根目录 `.env`；也可以在软件「设置 → API 接入」里改，保存后后端会自动重启。
 
-> 首次启动生成的 `.env` 里地址指向本机一个不存在的端口，这样启动时不会卡在联网检查。填了真实 Key 之后就不会再提示。
+各项服务在设置页都带有说明和「测试」按钮；首次启动生成的 `.env` 使用本机不存在的端口作为占位地址，这样无网络时启动不会卡在联网检查，填入真实 Key 后不再提示。
+
+> 密钥以明文保存：`runtime\.env` 一份，`%USERPROFILE%\.eidolon\keys.env` 一份备份。把文件夹发给别人前请删除 `runtime\.env`；不想保留备份时把备份文件一并删除。
 
 ## 🎭 立绘（可选）
 
 程序不带立绘。没有立绘也能聊天，只是通话时看不到人像。
 
-双击 `下载立绘.vbs`，会打开一个和软件一样风格的窗口：勾选想要的偶像，点「下载所选」或「下载全部角色」。它会在后台从 ShinyColorsDB 拉取素材、生成衣装索引、裁剪启动画面用的头像；素材约 2 GB，一到两小时，支持续传。
+双击 `下载立绘.vbs`，会打开一个和软件一样风格的窗口：勾选想要的偶像，点「下载所选」或「下载全部角色」。它会在后台从 ShinyColorsDB 拉取素材、生成衣装索引并渲染缩略图、裁剪启动画面用的头像；素材约 2 GB，全部下载约半小时到一小时。下载中途可以关闭，下次打开会自动续传，已下载的不会重复拉取。
 
 ## 🧩 项目结构
 
@@ -175,6 +182,7 @@ Eidolon-SC-local/
 
 ## 📜 更新日志
 
+- `v1.01` 立绘下载按 CDN 缩短请求间隔，全部下载约半小时到一小时；下载窗口显示当前步骤、关闭前确认，支持自动续传；启动和下载各保留一个入口；快捷方式与图标只作用于本包；外部链接只放行 http/https；设置页补齐各项服务说明，修正生图测试地址与判断服务的 Key 保存；密钥备份位置与删除方法写入须知；移除打包机路径与开发文件
 - `v1.00` 启动和下载各留一个入口，启动不再弹命令窗；立绘下载改成点选窗口；记忆加入世代、公共与私人记忆、跨世代的反应；亲密以上的越界只扣好感；礼物页与抽奖弹窗整理；来电接听与由她挂断的修复；提示词统一把玩家叫作制作人
 - `v1.1.0` 关系重置原子化、立绘与自拍绑定当前活动、长对话分页、Windows 运行包精简
 - 关于页新增本地版仓库、原作者出处、致谢与反馈说明，以及最下面的赞助入口

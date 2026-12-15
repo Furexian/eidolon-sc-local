@@ -2,7 +2,8 @@
 // 窗口里点选要下载的偶像，主进程替它跑 runtime/scripts/stand_download.py，
 // 输出一行行送回窗口，下载进度就在窗口里看。
 const { app, BrowserWindow, ipcMain } = require("electron")
-const { spawn } = require("node:child_process")
+const { spawn, spawnSync } = require("node:child_process")
+const fs = require("node:fs")
 const path = require("node:path")
 
 const HERE = __dirname
@@ -13,6 +14,22 @@ const SCRIPT = path.join(RUNTIME, "scripts", "stand_download.py")
 let win = null
 let running = null
 
+// 上次没下完的任务记在这里；下载正常结束就删掉，下次打开窗口不用再下。
+const STATE = path.join(RUNTIME, "characters", ".stand-download-state.json")
+const readState = () => {
+  try {
+    return JSON.parse(fs.readFileSync(STATE, "utf8"))
+  } catch {
+    return null
+  }
+}
+const saveState = (payload) => {
+  try { fs.writeFileSync(STATE, JSON.stringify(payload), "utf8") } catch { /* ignore */ }
+}
+const clearState = () => {
+  try { fs.unlinkSync(STATE) } catch { /* ignore */ }
+}
+
 function environment() {
   return {
     ...process.env,
@@ -20,6 +37,31 @@ function environment() {
     PYTHONUTF8: "1",
     PYTHONIOENCODING: "utf-8",
   }
+}
+
+/** 关窗口或退出时，别把下载的 Python 留在后台：连同它的子进程一起结束。 */
+function stopRunning() {
+  const child = running
+  running = null
+  if (!child || !child.pid) return
+  if (process.platform === "win32") {
+    try {
+      spawnSync("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" })
+    } catch { /* ignore */ }
+  } else {
+    try { child.kill() } catch { /* ignore */ }
+  }
+}
+
+/** 便携版虚拟环境记录了打包机的路径；启动时改回当前包里的 Python。 */
+function preparePython() {
+  const home = path.join(RUNTIME, "tools", "python311")
+  if (!fs.existsSync(path.join(home, "python.exe"))) return
+  const cfg = path.join(RUNTIME, "backend", ".venv", "pyvenv.cfg")
+  if (!fs.existsSync(cfg)) return
+  const before = fs.readFileSync(cfg, "utf8")
+  const after = before.replace(/^home\s*=[^\r\n]*/m, () => "home = " + home)
+  if (before !== after) fs.writeFileSync(cfg, after, "utf8")
 }
 
 function createWindow() {
@@ -74,28 +116,48 @@ ipcMain.handle("start", (event, payload) => {
     args.push("--ids", payload.ids.join(","))
   }
   return new Promise((resolve) => {
+    // 进度条会用 \r 原地刷新，按 \r 和 \n 都切，才能实时更新。
+    let buffered = ""
     const send = (line) => {
-      if (line.trim() && win && !win.isDestroyed()) win.webContents.send("log", line)
+      const text = line.replace(/\s+$/, "")
+      if (text && win && !win.isDestroyed()) win.webContents.send("log", text)
     }
+    const feed = (chunk) => {
+      buffered += chunk.toString("utf8")
+      const parts = buffered.split(/\r\n|\r|\n/)
+      buffered = parts.pop() ?? ""
+      for (const part of parts) send(part)
+    }
+    saveState(payload)
     const child = spawn(PY, args, { env: environment(), windowsHide: true })
     running = child
-    child.stdout.on("data", (chunk) => chunk.toString("utf8").split(/\r?\n/).forEach(send))
-    child.stderr.on("data", (chunk) => chunk.toString("utf8").split(/\r?\n/).forEach(send))
+    child.stdout.on("data", feed)
+    child.stderr.on("data", feed)
     child.on("error", (error) => {
       running = null
       send("启动失败：" + error.message)
       resolve({ ok: false, error: error.message })
     })
     child.on("exit", (code) => {
-      running = null
+      if (buffered.trim()) send(buffered)
+      buffered = ""
+      if (running === child) running = null
+      if (code === 0) clearState()
       send("—— 结束（退出码 " + code + "）——")
       resolve({ ok: code === 0, code })
     })
   })
 })
 
+ipcMain.handle("resume-state", () => readState())
+
 ipcMain.on("close", () => app.quit())
 ipcMain.on("minimize", () => win && win.minimize())
 
-app.whenReady().then(createWindow)
+// 退出前先把她下载的孩子收掉。
+app.on("before-quit", stopRunning)
 app.on("window-all-closed", () => app.quit())
+app.whenReady().then(() => {
+  preparePython()
+  createWindow()
+})

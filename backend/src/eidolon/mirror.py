@@ -5,8 +5,9 @@ The API (`api.shinycolors.moe`) lists every idol and her cards, and each card's
 episodes with the game script they are in and their title, and the stands each of her
 dresses has; the viewer (`viewer.shinycolors.moe`) serves the scripts themselves, as
 the game does, and the CDN (`cf-static.shinycolors.moe`) the stands' files. Neither
-publishes terms or a rate limit and both are run by volunteers, so requests go out
-one at a time, about a second apart, and a script already downloaded can be asked
+publishes terms or a rate limit and both are run by volunteers, so requests to the API
+and the viewer go out one at a time, about a second apart; the CDN's files are cached by
+Cloudflare and go faster (`STATIC_INTERVAL`). A script already downloaded can be asked
 for conditionally, on its ETag, as can an album. Keeping the scripts is not the
 mirror's business: that is `script_cache`.
 
@@ -22,6 +23,7 @@ sent a file this time, and until then it is the mirror's error.
 import asyncio
 import json
 import logging
+import os
 import re
 import time
 from collections.abc import Callable, Iterator
@@ -41,8 +43,21 @@ STATIC_URL = "https://cf-static.shinycolors.moe"
 ALBUM_URL = f"{STATIC_URL}/albums/album"
 ALBUM_IDOLS = range(1, 29)
 """The idols with an album: 28 of them, as of its last update."""
-DEFAULT_INTERVAL = 1.0
-"""Seconds between requests."""
+def _interval_from_env(name: str, default: float) -> float:
+    """Seconds from the environment, or `default` when it is not a number or is negative."""
+    try:
+        value = float(os.environ.get(name, ""))
+    except ValueError:
+        return default
+    return value if value >= 0 else default
+
+
+DEFAULT_INTERVAL = _interval_from_env("EIDOLON_REQUEST_INTERVAL", 1.0)
+"""Seconds between requests to the API and the viewer."""
+STATIC_INTERVAL = _interval_from_env("EIDOLON_STATIC_INTERVAL", 0.2)
+"""Seconds between requests to the CDN (cf-static): its files come straight from the
+Cloudflare cache, not from the volunteers' origin, so they can go faster. API and viewer
+requests, which reach the origin, keep `DEFAULT_INTERVAL`."""
 _USER_AGENT = "eidolon-sc story and stand sync (weekly, one request a second)"
 
 
@@ -302,8 +317,9 @@ class Mirror:
             raise MirrorError(f"{path}：API 返回的不是 JSON（{e}）") from e
 
     async def _get(self, url: str, **kwargs: Any) -> httpx.Response:
+        interval = STATIC_INTERVAL if url.startswith(STATIC_URL) else self._interval
         if self._last_request is not None:
-            wait = self._last_request + self._interval - time.monotonic()
+            wait = self._last_request + interval - time.monotonic()
             if wait > 0:
                 await asyncio.sleep(wait)
         try:

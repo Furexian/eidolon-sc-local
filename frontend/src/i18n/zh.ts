@@ -334,9 +334,9 @@ export const zh = {
     /** 通话层的状态行：后面跟着三个依次闪的小点，所以不带省略号。 */
     calling: "正在呼叫",
     remaining: (clock: string) => `还剩 ${clock}`,
-    speakFreely: "直接说话就好",
+    speakFreely: "直接说话即可",
     /** 没有麦克风或语音识别时：只能打字。 */
-    typeFreely: "打字发给她就好",
+    typeFreely: "也可以打字发给她",
     repliesInText: "她会用文字回复",
     hearing: (text: string) => `你：${text}…`,
     /** 通话里打出去的话，她开口前留在台词卡底部。 */
@@ -675,11 +675,11 @@ export const zh = {
       upstreamRepository: "原作者仓库",
       upstreamBilibili: "原作者 B 站主页",
       thanksTitle: "特别感谢",
-      thanksBody: "咲凌_Arisa：原项目的开源与分享，没有它就没有这个本地版。以及朋友贫铀ftc92：一路的陪伴与反复纠错和来自Zhang的GPT支援，谢谢。",
+      thanksBody: "咲凌_Arisa：原项目的开源与分享，没有它就没有这个本地版。感谢朋友贫铀ftc92一路的陪伴与反复纠错，以及 Zhang 的 GPT 支援。",
       feedbackTitle: "问题反馈",
       feedbackBody: [
         "遇到问题，欢迎到上面的 B 站主页留言。留言时请附上程序根目录下的「报错日志.txt」；",
-        "若没有这个文件，再附上 runtime\\logs\\ 或 runtime\\logs-archive\\ 里最新的日志。",
+        "若没有该文件，请附上 runtime\\logs-archive\\ 中最新的日志。",
         "只有现象、不带日志的话，问题很难定位，还请谅解。",
       ].join("\n"),
       /** 免责声明：分「粉丝作品」「AI 生成」两段，和版权、AI 使用有关。 */
@@ -1849,7 +1849,7 @@ export const zh = {
     title: "背包",
     resetCards: "重置卡",
     resetCardCount: (n: number) => `当前有 ${n} 张`,
-    resetCardHint: "神秘的小道具，能在保留记忆的前提下，把好感度重置到「信任」。",
+    resetCardHint: "保留记忆，将好感度重置至「信任」阶段。",
     items: "礼物",
     total: (n: number) => `一共 ${n} 件`,
     empty: "背包里还没有礼物。",
@@ -1899,7 +1899,7 @@ export const zh = {
       cycles: {
         name: "周期",
         /** 一位都没记过时。 */
-        empty: "凭她的言行记下她的经期，这里替你推算。",
+        empty: "依据她的言行记录经期，并在这里替你推算。",
         /** 「记过 3 位 · 最近 円香 10月31日」：推算的下一次经期离今天最近的那位。 */
         status: (n: number, name: string, date: string) => `记过 ${n} 位 · 最近 ${name} ${date}`,
       },
@@ -1915,7 +1915,7 @@ export const zh = {
     },
     /** 周期子页（`/play/cycles`，GLOSSARY.md「周期」「推算」）。 */
     cycles: {
-      lead: "凭她的言行记下她的经期，这里替你推算。",
+      lead: "依据她的言行记录经期，并在这里替你推算。",
       /** 搜索框右边的筛选：电脑上弹出框、手机上抽屉，单选。 */
       filter: {
         label: "筛选",
@@ -2223,7 +2223,7 @@ export const zh = {
       notes: {
         usual: (next: string, max: number) => `${next} 再发 2 次，最多攒 ${max} 次`,
         /** 每天发的那份攒到上限了；成就给的可以超过上限，所以不写「攒满几次」。 */
-        full: "每天发的已攒满，抽掉之前不会再发",
+        full: "每日发放的次数已攒满，使用后才会再次发放。",
         none: (next: string) => `已经抽完了，${next} 再发 2 次`,
       },
       once: "抽一次",
@@ -2241,7 +2241,7 @@ export const zh = {
       resetCard: {
         name: "重置卡",
         rarity: "很少见",
-        note: "神秘的小道具，能够在保留记忆的前提下，重置好感到信任阶段",
+        note: "保留记忆，将好感度重置至「信任」阶段。",
       },
     },
     /** 重置卡条（有重置卡时才出现）和用之前的确认框。 */
@@ -2251,8 +2251,8 @@ export const zh = {
       /** 「×n」的读屏。 */
       label: (n: number) => `${n} 张`,
       notes: {
-        some: (n: number) => `神秘的小道具，能够在保留记忆的前提下，重置好感到信任阶段`,
-        none: "神秘的小道具，能够在保留记忆的前提下，重置好感到信任阶段",
+        some: (n: number) => `保留记忆，将好感度重置至「信任」阶段。`,
+        none: "保留记忆，将好感度重置至「信任」阶段。",
       },
       use: "使用",
       confirm: {
@@ -2278,7 +2278,7 @@ export const zh = {
     noneOfKind: "这一类还没有礼物",
     empty: {
       title: "还没有礼物",
-      withDraws: "抽一次，抽到的礼物会放在这里。",
+      withDraws: "抽一次奖，得到的礼物会出现在这里。",
       withoutDraws: (next: string) => `${next} 会发 2 次抽奖，抽到的礼物会放在这里。`,
     },
     /** 送礼面板：点一件礼物拉出来，选一位送出。 */

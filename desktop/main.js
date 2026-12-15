@@ -191,8 +191,6 @@ function preparePython() {
   const before = fs.readFileSync(cfg, 'utf8')
   const after = before.replace(/^home\s*=[^\r\n]*/m, () => 'home = ' + home)
   if (before !== after) fs.writeFileSync(cfg, after, 'utf8')
-  const pth = path.join(backendDir, '.venv', 'Lib', 'site-packages', 'eidolon.pth')
-  if (fs.existsSync(pth) && fs.readFileSync(pth, 'utf8').trim() !== '../../../src') fs.writeFileSync(pth, '../../../src\n', 'ascii')
 }
 
 function startBackend() {
@@ -894,12 +892,15 @@ function applyIcon(characterId) {
     if (win && !win.isDestroyed()) win.setIcon(iconPath)
   } catch { /* ignore */ }
   try {
-    const desktop = path.join(process.env.USERPROFILE || '', 'Desktop')
-    const { execFile } = require('node:child_process')
-    execFile('powershell', [
-      '-NoProfile', '-Command',
-      `$s=New-Object -ComObject WScript.Shell; Get-ChildItem '${desktop}' -Filter '*.lnk' | Where-Object { $_.Name -match 'Eidolon' } | ForEach-Object { $x=$s.CreateShortcut($_.FullName); $x.IconLocation='${iconPath},0'; $x.Save() }`,
-    ], { windowsHide: true }, () => {})
+    // 只改本包建的那个快捷方式；别的 Eidolon 快捷方式不碰。
+    const lnk = path.join(app.getPath('desktop'), 'Eidolon-SC.lnk')
+    if (fs.existsSync(lnk)) {
+      const existing = shell.readShortcutLink(lnk)
+      const base = String(existing.target || '').split(/[\\/]/).pop().toLowerCase()
+      if (base === '启动游戏.vbs' || base === 'local-launcher.bat' || base === '启动游戏.bat') {
+        shell.writeShortcutLink(lnk, 'update', { icon: iconPath })
+      }
+    }
   } catch { /* ignore */ }
 }
 
@@ -1052,8 +1053,21 @@ function createWindow() {
   win.webContents.on('did-navigate-in-page', injectBar)
 
   win.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url)
+    // 对话内容由 AI 生成，不能把 file:、ms-settings: 这类协议直接交给系统。
+    try {
+      const { protocol } = new URL(url)
+      if (protocol === 'http:' || protocol === 'https:') shell.openExternal(url)
+    } catch { /* 无效 URL 直接忽略 */ }
     return { action: 'deny' }
+  })
+  win.webContents.on('will-navigate', (event, url) => {
+    try {
+      const target = new URL(url)
+      const home = new URL(WEB_URL)
+      if (target.origin !== home.origin) event.preventDefault()
+    } catch {
+      event.preventDefault()
+    }
   })
 
   bringUp((text) => {

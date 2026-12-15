@@ -35,13 +35,14 @@
     }
     header h1 { font-size: 15px; font-weight: 600; margin: 0; letter-spacing: 0.02em; }
     header .spacer { flex: 1; }
-    #close {
+    header button.win {
       -webkit-app-region: no-drag;
       width: 32px; height: 28px; border: 0; border-radius: 8px;
       background: transparent; color: var(--muted); font-size: 17px; line-height: 1;
       cursor: pointer;
     }
-    #close:hover { background: #efe9e3; color: var(--text); }
+    header button.win:hover { background: #efe9e3; color: var(--text); }
+    header button.win.close:hover { background: #e8c9d1; color: #7a2b40; }
     main { padding: 0 18px 16px; display: flex; flex-direction: column; gap: 12px; flex: 1; min-height: 0; }
     .intro { color: var(--muted); font-size: 12.5px; line-height: 1.7; margin: 0; }
     .toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -91,8 +92,9 @@
       padding: 8px 12px; font-size: 12.5px; color: var(--muted);
       border-bottom: 1px solid var(--line); display: flex; gap: 8px; align-items: center;
     }
-    #status .dot { width: 7px; height: 7px; border-radius: 50%; background: #c9c1b8; }
+    #status .dot { width: 7px; height: 7px; border-radius: 50%; background: #c9c1b8; flex: 0 0 auto; }
     #status.on .dot { background: var(--accent); }
+    #status-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     #log {
       margin: 0; padding: 10px 12px; overflow-y: auto; flex: 1;
       font-family: "Cascadia Mono", "Consolas", monospace; font-size: 11.5px;
@@ -100,17 +102,29 @@
       user-select: text;
     }
     .hint { color: var(--muted); font-size: 11.5px; margin: 0; }
+    #confirm {
+      position: fixed; inset: 0; z-index: 10; display: none;
+      align-items: center; justify-content: center; background: rgba(38, 33, 29, .35);
+    }
+    #confirm.on { display: flex; }
+    #confirm .box {
+      width: 320px; background: var(--card); border: 1px solid var(--line);
+      border-radius: 14px; padding: 18px; box-shadow: 0 12px 32px rgba(38, 33, 29, .18);
+    }
+    #confirm p { margin: 0 0 14px; font-size: 13px; line-height: 1.7; }
+    #confirm .row { display: flex; gap: 8px; justify-content: flex-end; }
   </style>
 </head>
 <body>
   <header>
     <h1>立绘下载</h1>
     <div class="spacer"></div>
-    <button id="close" title="关闭">×</button>
+    <button class="win" id="min" title="最小化">−</button>
+    <button class="win close" id="close" title="关闭">×</button>
   </header>
   <main>
     <p class="intro">
-      从 ShinyColorsDB 下载立绘素材，全部角色约 2 GB，中途关掉也没关系，下次接着下。
+      从网页拉取立绘，中途关闭下载也可以，下次打开会继续下载。
       素材版权不属于本软件，只供自己使用。
     </p>
     <div class="toolbar">
@@ -126,8 +140,17 @@
       <pre id="log"></pre>
     </div>
   </main>
+  <div id="confirm">
+    <div class="box">
+      <p id="confirm-text"></p>
+      <div class="row">
+        <button class="action" id="confirm-no">取消</button>
+        <button class="primary" id="confirm-yes" style="margin-left:0">确定</button>
+      </div>
+    </div>
+  </div>
   <script>
-    const state = { roster: [], selected: new Set(), busy: false }
+    const state = { roster: [], selected: new Set(), busy: false, afterConfirm: null }
     const rosterEl = document.getElementById("roster")
     const countEl = document.getElementById("count")
     const logEl = document.getElementById("log")
@@ -137,6 +160,12 @@
     const everyoneBtn = document.getElementById("everyone")
     const allBtn = document.getElementById("all")
     const noneBtn = document.getElementById("none")
+    const confirmEl = document.getElementById("confirm")
+    const confirmText = document.getElementById("confirm-text")
+
+    // 进度条那类行：只更新状态文字，不往日志里堆。
+    const PHASE = /^正在(下载立绘|读取衣装清单|生成衣装索引|裁剪头像)/
+    const BAR_CHARS = /[█▓▒░━─╸╺]/
 
     function render() {
       rosterEl.innerHTML = ""
@@ -162,7 +191,17 @@
       noneBtn.disabled = state.busy
     }
 
-    function append(line) {
+    function append(raw) {
+      const line = String(raw || "").trim()
+      if (!line) return
+      if (PHASE.test(line)) {
+        statusText.textContent = line.length > 60 ? line.slice(0, 60) + "…" : line
+        return
+      }
+      // tqdm 进度条只换行不留正文；首尾空白已去掉，这里只留真正有内容的行。
+      if (line.includes("===") && line.length < 100) return
+      if (BAR_CHARS.test(line) && !/^[0-9]+:/.test(line)) return
+      if (line.length > 2000) return
       logEl.textContent += line + "\n"
       logEl.scrollTop = logEl.scrollHeight
     }
@@ -172,6 +211,12 @@
       statusEl.classList.toggle("on", busy)
       if (text) statusText.textContent = text
       render()
+    }
+
+    function ask(text, onYes) {
+      confirmText.textContent = text
+      state.afterConfirm = onYes
+      confirmEl.classList.add("on")
     }
 
     async function run(payload, label) {
@@ -185,7 +230,24 @@
       setBusy(false, result && result.ok ? "完成" : "中断了，可以重新运行接着下")
     }
 
-    document.getElementById("close").onclick = () => window.stand.close()
+    document.getElementById("min").onclick = () => window.stand.minimize()
+    document.getElementById("close").onclick = () => {
+      if (state.busy) {
+        ask("立绘还在下载。现在关闭会中断，下次打开还能接着下；已经下好的不会重来。", () => window.stand.close())
+      } else {
+        window.stand.close()
+      }
+    }
+    document.getElementById("confirm-no").onclick = () => {
+      confirmEl.classList.remove("on")
+      state.afterConfirm = null
+    }
+    document.getElementById("confirm-yes").onclick = () => {
+      confirmEl.classList.remove("on")
+      const action = state.afterConfirm
+      state.afterConfirm = null
+      if (action) action()
+    }
     allBtn.onclick = () => {
       state.roster.forEach((entry) => state.selected.add(entry.id))
       render()
@@ -195,12 +257,28 @@
       render()
     }
     startBtn.onclick = () => run({ all: false, ids: [...state.selected] }, "正在下载所选角色……")
-    everyoneBtn.onclick = () => run({ all: true }, "正在下载全部角色……")
+    everyoneBtn.onclick = () => {
+      ask("全部角色约 2 GB，一两个小时，可以中断续传。确定现在开始下载全部吗？",
+        () => run({ all: true }, "正在下载全部角色……"))
+    }
     window.stand.onLog(append)
 
-    window.stand.roster().then((roster) => {
+    window.stand.roster().then(async (roster) => {
       state.roster = roster
       render()
+      // 上次没下完：打开窗口就直接接着下。
+      const pending = await window.stand.resumeState().catch(() => null)
+      if (!pending) return
+      if (pending.all) {
+        run({ all: true }, "继续上次的下载……")
+        return
+      }
+      const ids = (pending.ids || []).filter((id) => state.roster.some((entry) => entry.id === id))
+      if (ids.length) {
+        state.selected = new Set(ids)
+        render()
+        run({ all: false, ids }, "继续上次的下载……")
+      }
     }).catch((error) => {
       statusText.textContent = "读取角色列表失败：" + error.message
       append(String(error.message || error))
